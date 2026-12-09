@@ -1,0 +1,1712 @@
+<!DOCTYPE html>
+<!--
+  CROCO 4D Viewer — interactive 3D + time viewer for CROCO ocean model output.
+  Copyright © 2026 Andrés Sepúlveda. All rights reserved.
+
+  Third-party components:
+  - three.js r147 (MIT License), loaded from cdn.jsdelivr.net.
+  - h5wasm (NIST public-service licence), loaded on demand from cdn.jsdelivr.net to read NetCDF-4 files.
+  - cmocean colormaps (MIT License): colour samples embedded below, taken from cmocean v3.0.3.
+    Thyng et al. (2016), Oceanography 29(3), 9-13, https://doi.org/10.5670/oceanog.2016.66
+  - Land elevation, when enabled: AWS Terrain Tiles (Mapzen), from SRTM, GMTED2010, ETOPO1 and other sources.
+
+  cmocean licence:
+  The MIT License (MIT)
+
+  Copyright (c) 2015 Kristen M. Thyng
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="author" content="Andrés Sepúlveda">
+<meta name="copyright" content="© 2026 Andrés Sepúlveda. All rights reserved.">
+<title>CROCO 4D Viewer</title>
+<meta name="claude:search" content="An interactive 3D plus time WebGL viewer for CROCO and ROMS ocean model NetCDF output, read entirely in the browser. Open history or average files to see bathymetry, a colour-mapped model layer, vertical sections, current arrows and drifting particles, and animate through time. Works like a lightweight oceanographic scene viewer, with a built-in synthetic fjord demo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;650&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* VOICE: a precise lab instrument — calm, technical, no decoration.
+   IDEA: a ship's chart-table console beside a deep-water viewing tank.
+   PICTURE: the 3D model domain itself, filling the screen, alive with time and drifters.
+   COLOUR and TYPE: abyssal teal field for the tank, chalk/slate console, one coral accent; Archivo + Inter.
+   LAYOUT: viewport left (full height), console right; stacked viewport-then-console under 860px. */
+:root{color-scheme:light dark;--bg:light-dark(#eef3f2,#0b1619);--panel:light-dark(#f8fbfa,#101e22);--ink:light-dark(#0c2229,#dcebea);--mute:light-dark(#4d6a70,#8fb0b2);--line:light-dark(#d3e0de,#1f3539);--acc:#ff5f45;--tank:#06222b;--field:light-dark(#ffffff,#0c191c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Archivo,Inter,sans-serif;font-weight:650;margin:0;line-height:1.1}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{display:grid;grid-template-columns:minmax(0,1fr) 340px;height:100vh}
+.view{position:relative;background:radial-gradient(120% 90% at 50% 10%,#0f4150 0%,#082a35 45%,#041419 100%);overflow:hidden;touch-action:none}
+.view canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hud{position:absolute;left:16px;top:14px;right:16px;color:#e8f6f5;pointer-events:none;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.hud h1{font-size:22px;letter-spacing:.01em}
+.hud .sub{font-size:13px;color:#a9cfd0;margin-top:4px}
+.hud .wlab{font-size:13px;color:#ffe58a;text-align:right;margin-top:6px;white-space:nowrap}
+.hud .clock{font:600 20px/1.1 Archivo,Inter,sans-serif;text-align:right;white-space:nowrap}
+.cbar{position:absolute;left:16px;bottom:16px;color:#e8f6f5;font-size:13px;background:rgba(3,20,25,.55);padding:10px 12px 8px;border-radius:10px;backdrop-filter:blur(6px)}
+.cbar canvas{position:static;width:240px;height:14px;border-radius:3px;display:block;margin:6px 0 3px}
+.cbar .ticks{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+.tip{position:absolute;pointer-events:none;background:rgba(3,20,25,.88);color:#eaf7f6;font-size:13px;padding:7px 10px;border-radius:8px;white-space:nowrap;display:none;border-left:3px solid var(--acc);font-variant-numeric:tabular-nums}
+.drop{position:absolute;inset:12px;border:2px dashed #7fd3d0;border-radius:14px;display:none;place-items:center;color:#dff;font:600 20px Archivo,sans-serif;background:rgba(4,30,36,.6)}
+.view.dragging .drop{display:grid}
+.busy{position:absolute;right:16px;bottom:54px;color:#dff3f2;font-size:13px;background:rgba(3,20,25,.7);padding:8px 12px;border-radius:8px;display:none}
+.hint{position:absolute;left:50%;top:70px;transform:translateX(-50%);background:var(--acc);color:#fff;font:600 13px Inter,sans-serif;padding:8px 14px;border-radius:999px;display:none;max-width:calc(100% - 32px);text-align:center}
+.view.drawing{cursor:crosshair}.view.drawing .hint{display:block}
+.copy{position:absolute;right:16px;bottom:10px;color:#8fb0b2;font-size:11px;pointer-events:none;white-space:nowrap}
+.vex{position:absolute;right:16px;bottom:28px;color:#a9cfd0;font-size:12px;pointer-events:none}
+@media(max-width:860px){.app{grid-template-columns:1fr;height:auto}.view{height:64vh;min-height:380px}.hud h1{font-size:18px}.cbar canvas{width:170px}}
+</style>
+<div class="app">
+<div class="view" id="view">
+  <div class="hud"><div><h1 id="vtitle">CROCO 4D Viewer</h1><div class="sub" id="vsub">Loading the synthetic demo fjord…</div></div><div><div class="clock" id="clock">—</div><div class="wlab" id="wLab"></div></div></div>
+  <div class="vex" id="vex"></div>
+  <div class="copy">© 2026 Andrés Sepúlveda</div>
+  <div class="cbar"><div id="cbName">—</div><canvas id="cbCanvas" width="256" height="14"></canvas><div class="ticks"><span id="cbMin"></span><span id="cbMid"></span><span id="cbMax"></span></div></div>
+  <div class="tip" id="tip"></div>
+  <div class="rec" id="recBadge">Recording…</div>
+  <div class="busy" id="busy">Reading…</div>
+  <div class="hint" id="hint">Click the map to add section points · Backspace undoes · Esc or Finish when done</div>
+  <div class="drop">Drop CROCO NetCDF files here</div>
+</div>
+
+<style>
+.panel{background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:16px 18px 28px}
+.panel h2{font-size:15px;margin:18px 0 8px;color:var(--ink)}
+.panel h2:first-child{margin-top:0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.row label{color:var(--mute);font-size:13px}
+.row label.btn{color:var(--ink);font-size:14px}.row label.btn.pri{color:#fff}
+.lab{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute);margin-top:8px}
+.lab b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+select,input[type=number],#urlIn{font:16px Inter,sans-serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:44px;width:100%}
+input[type=number],#urlIn{width:0;flex:1}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:32px}
+button,.btn{font:600 14px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--field);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:focus-visible,select:focus-visible,input:focus-visible,.btn:focus-within{outline:2px solid var(--acc);outline-offset:2px}
+.tg{display:flex;align-items:center;gap:10px;min-height:40px;font-size:14px;cursor:pointer}
+.tg input{width:20px;height:20px;accent-color:var(--acc)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.info{font-size:13px;color:var(--mute);margin:6px 0 0}
+.err{color:var(--acc);font-size:13px;margin-top:6px}
+.play{width:52px;flex:none}
+#profLeg{margin-top:8px;font-size:12px;color:var(--mute)}#profLeg canvas{width:100%;height:10px;border-radius:3px;display:block}#profLeg .ticks{display:flex;justify-content:space-between;gap:8px;margin-top:3px;font-variant-numeric:tabular-nums}
+.prof{position:relative;height:200px;margin-top:6px}.prof canvas{position:absolute;inset:0;width:100%;height:100%}
+#ptsOut{width:100%;height:110px;margin-top:8px;font:13px ui-monospace,monospace;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px}
+.note{font-size:12px;color:var(--mute);margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
+#file{position:absolute;width:1px;height:1px;opacity:0}
+@media(max-width:860px){.panel{border-left:0;border-top:1px solid var(--line)}}
+</style>
+<aside class="panel" id="panel">
+  <h2>Data</h2>
+  <div class="row">
+    <label class="btn pri" for="file">Open NetCDF…</label><input type="file" id="file" multiple accept=".nc,.nc4,.cdf,.netcdf,.h5">
+    <label class="btn" for="zdir">Open Zarr folder…</label><input type="file" id="zdir" webkitdirectory multiple style="position:absolute;width:1px;height:1px;opacity:0">
+    <button id="demoBtn">Demo fjord</button>
+  </div>
+  <form class="row" id="urlForm" novalidate style="flex-wrap:nowrap"><input type="text" inputmode="url" autocomplete="url" spellcheck="false" id="urlIn" placeholder="croco_his.nc, croco_his.zarr or https://…" aria-label="NetCDF file or Zarr store URL"><button class="pri" type="submit">Open URL</button></form>
+  <div class="info" id="finfo">Select a CROCO his/avg file. If it has no grid variables, select the grid file with it.</div>
+  <details id="skipBox" hidden style="margin-top:6px;font-size:13px;color:var(--mute)"><summary id="skipSum" style="cursor:pointer"></summary><ul id="skipList" style="margin:6px 0 0;padding-left:18px"></ul></details>
+  <button id="shareBtn" hidden style="margin-top:8px;width:100%">Copy share link</button>
+  <div class="err" id="ferr"></div>
+
+  <h2>Variable</h2>
+  <select id="varSel" aria-label="Variable"></select>
+  <div class="grid2" style="margin-top:8px">
+    <select id="cmSel" aria-label="Colormap"></select>
+    <button id="autoBtn">Auto range</button>
+  </div>
+  <div class="row"><input type="number" id="vmin" step="any" aria-label="Colour minimum"><input type="number" id="vmax" step="any" aria-label="Colour maximum"></div>
+  <label class="tg"><input type="checkbox" id="lockR" checked> Keep range fixed through time</label>
+  <label class="tg"><input type="checkbox" id="cmRev"> Reverse colormap</label>
+
+  <h2>Time</h2>
+  <div class="row" style="flex-wrap:nowrap"><button class="play pri" id="playBtn" aria-label="Play">▶</button><input type="range" id="tSl" min="0" max="0" value="0" aria-label="Time step"></div>
+  <div class="lab"><span>Step</span><b id="tLab">0 / 0</b></div>
+  <div class="lab"><span>Speed</span><b id="fpsLab">6 frames/s</b></div>
+  <input type="range" id="fps" min="1" max="20" value="6" aria-label="Playback speed">
+
+  <h2>Horizontal layer</h2>
+  <select id="layMode" aria-label="Layer mode"><option value="k">Follow an s-level</option><option value="z" selected>Constant depth</option><option value="off">Hidden</option></select>
+  <div class="lab"><span id="layLabT">s-level</span><b id="layLab"></b></div>
+  <input type="range" id="laySl" min="0" max="1" value="1" aria-label="Layer level or depth">
+  <div class="lab"><span>Layer opacity</span><b id="opLab">100%</b></div>
+  <input type="range" id="layOp" min="10" max="100" value="100" aria-label="Layer opacity">
+
+  <h2>Vertical sections</h2>
+  <label class="tg"><input type="checkbox" id="secAOn"> Section A — along ξ, row j</label>
+  <input type="range" id="secA" min="0" max="1" value="0" aria-label="Section A row"><div class="lab"><span>j</span><b id="secALab"></b></div>
+  <label class="tg"><input type="checkbox" id="secBOn"> Section B — along η, column i</label>
+  <input type="range" id="secB" min="0" max="1" value="0" aria-label="Section B column"><div class="lab"><span>i</span><b id="secBLab"></b></div>
+  <div class="lab"><span>Depth range of the sections (m)</span><b id="drLab">full water column</b></div>
+  <div class="row" style="flex-wrap:nowrap"><input type="number" id="dTop" min="0" step="any" placeholder="0" aria-label="Top of the depth range in metres"><span style="color:var(--mute)">to</span><input type="number" id="dBot" min="0" step="any" placeholder="bottom" aria-label="Bottom of the depth range in metres"><button id="dFull" style="flex:none">Full</button></div>
+  <label class="tg"><input type="checkbox" id="cutOn" checked> Cut away the block in front of the sections</label>
+  <label class="tg"><input type="checkbox" id="wallsOn"> Boundary walls (domain box)</label>
+
+  <h2>Custom section</h2>
+  <div class="grid2"><button id="drawBtn">Draw section</button><button id="undoPt">Undo point</button></div>
+  <div class="grid2" style="margin-top:8px"><button id="clearPts">Clear</button><button id="copyPts">Copy points</button></div>
+  <label class="tg"><input type="checkbox" id="custOn" checked> Show custom section</label>
+  <div class="info" id="custInfo">Choose Draw section, then click points on the map. The section follows the polyline through them.</div>
+  <select id="custField" aria-label="Field shown on the custom section" style="margin-top:6px">
+    <option value="var">Selected variable</option>
+    <option value="along">Along-path velocity (+ forward)</option>
+    <option value="across">Across-path velocity (+ to the left)</option>
+    <option value="speed">Horizontal current speed</option>
+  </select>
+  <label class="tg"><input type="checkbox" id="custArr"> Current arrows in the section plane</label>
+  <div class="grid2"><select id="arrPlace" aria-label="Arrow placement"><option value="z" selected>Arrows at z levels</option><option value="s">Arrows at model s-levels</option><option value="sigma">Arrows at uniform sigma</option></select><input type="number" id="arrDz" min="0" step="any" placeholder="Δz auto (m)" aria-label="Arrow spacing"></div>
+  <div class="info" id="arrInfo"></div>
+  <div id="profBox" hidden>
+    <div class="lab"><span>Profile along the path</span><b id="profLen"></b></div>
+    <div class="prof"><canvas id="prof"></canvas></div>
+    <div id="profLeg" hidden><canvas id="profCb" width="256" height="10"></canvas><div class="ticks"><span id="pcMin"></span><span id="pcName"></span><span id="pcMax"></span></div></div>
+  </div>
+  <textarea id="ptsOut" readonly hidden aria-label="Section points"></textarea>
+
+  <h2>Flow</h2>
+  <label class="tg"><input type="checkbox" id="partOn" checked> Drifting particles on the layer</label>
+  <label class="tg"><input type="checkbox" id="arrOn"> Current arrows on the layer</label>
+  <div class="lab"><span>Particle speed</span><b id="pspLab">×0.05</b></div>
+  <input type="range" id="psp" min="0" max="40" value="1" aria-label="Particle speed">
+
+  <h2>Wind</h2>
+  <label class="tg"><input type="checkbox" id="wOn"> Show the wind as an overlay</label>
+  <select id="wSrc" aria-label="Wind variables"></select>
+  <div class="grid2" style="margin-top:8px">
+    <select id="wStyle" aria-label="Wind style"><option value="streaks">Moving streaks</option><option value="arrows">Arrows</option><option value="both">Streaks and arrows</option></select>
+    <label class="btn" for="wFile">Add forcing file…</label>
+  </div>
+  <input type="file" id="wFile" multiple accept=".nc,.nc4,.cdf,.netcdf,.h5" style="position:absolute;width:1px;height:1px;opacity:0">
+  <div class="lab"><span>Height above the sea</span><b id="wHLab"></b></div>
+  <input type="range" id="wH" min="0" max="100" value="30" aria-label="Wind layer height">
+  <div class="info" id="wInfo">Looks for uwnd/vwnd, Uwind/Vwind, u10/v10 or sustr/svstr in the open files. Add a forcing file such as croco_blk.nc if the output has no wind.</div>
+
+  <h2>Scene</h2>
+  <label class="tg"><input type="checkbox" id="bathOn" checked> Bathymetry and land</label>
+  <label class="tg"><input type="checkbox" id="topoOn"> Land topography from an elevation server</label>
+  <div class="lab"><span>Land relief</span><b id="topoLab">—</b></div>
+  <input type="range" id="topoSc" min="0" max="100" value="50" aria-label="Land relief scale">
+  <details style="margin-top:4px"><summary style="font-size:13px;color:var(--mute);cursor:pointer">Elevation tile server</summary>
+    <input type="text" id="topoUrl" spellcheck="false" value="https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png" aria-label="Elevation tile URL template" style="width:100%;font:13px ui-monospace,monospace;margin-top:6px;min-height:40px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--ink)">
+    <div class="info">Terrarium-encoded PNG tiles: elevation = R·256 + G + B/256 − 32768 m.</div>
+  </details>
+  <div class="info" id="topoInfo">Needs lon_rho and lat_rho. Elevation: AWS Terrain Tiles (Mapzen), from SRTM, GMTED2010, ETOPO1 and other sources.</div>
+  <div class="lab"><span>Vertical exaggeration</span><b id="exLab"></b></div>
+  <input type="range" id="exSl" min="0" max="100" value="50" aria-label="Vertical exaggeration">
+  <div class="grid2" style="margin-top:8px"><button id="v3d">3D view</button><button id="vTop">Top view</button></div>
+  <div class="grid2" style="margin-top:8px"><button id="vSide">Side view</button><button id="vSpin">Auto-rotate</button></div>
+
+  <h2>Export</h2>
+  <div class="grid2">
+    <select id="exSize" aria-label="Export size"><option value="view">This view ×2</option><option value="1920x1080" selected>1920 × 1080</option><option value="3840x2160">3840 × 2160 (4K)</option><option value="1080x1080">1080 × 1080</option><option value="1080x1920">1080 × 1920 (vertical)</option></select>
+    <select id="exBg" aria-label="Export background"><option value="ocean">Ocean background</option><option value="white">White background</option><option value="transparent">Transparent (PNG only)</option></select>
+  </div>
+  <label class="tg"><input type="checkbox" id="exLabels" checked> Title, time and colour bar</label>
+  <label class="tg"><input type="checkbox" id="exProf" checked> Custom-section profile inset</label>
+  <button class="pri" id="exPng" style="width:100%;margin-top:4px">Save figure (PNG)</button>
+  <div class="lab" style="margin-top:14px"><span>Animation steps</span><b id="exRangeLab"></b></div>
+  <div class="row" style="flex-wrap:nowrap"><input type="number" id="exFrom" min="1" step="1" value="1" aria-label="First step"><span style="color:var(--mute)">to</span><input type="number" id="exTo" min="1" step="1" value="1" aria-label="Last step"><input type="number" id="exFps" min="1" max="30" step="1" value="8" aria-label="Frames per second"><span style="color:var(--mute);white-space:nowrap">fps</span></div>
+  <label class="tg"><input type="checkbox" id="exOrbit"> Orbit the camera once during the clip</label>
+  <button id="exVid" style="width:100%">Record animation (MP4 / WebM)</button>
+  <div class="info" id="exInfo"></div>
+
+  <p class="note" style="margin-bottom:4px">© 2026 Andrés Sepúlveda. All rights reserved. Colormaps: cmocean (MIT License). 3D: three.js (MIT License).</p>
+  <p class="note">Files are read in your browser and never uploaded. To share a run, serve this page from the same web server as the NetCDF files and open it as index.html?file=croco_his.nc (add &amp;file=croco_grd.nc for a separate grid). NetCDF-3 (classic, 64-bit offset, CDF-5) is read in slices, so large history files are fine; NetCDF-4 files are loaded whole into memory. Depths follow CROCO s-coordinates (Vtransform 1 or 2) with the free surface. Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom; hover or tap a surface to probe values. Keys: space plays, ← → step.</p>
+</aside>
+</div>
+
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(2,14,18,.72);display:grid;place-items:center;z-index:50;padding:16px}
+.modal[hidden]{display:none!important}
+.mbox{background:var(--panel);color:var(--ink);border-radius:14px;max-width:min(920px,100%);max-height:100%;overflow:auto;padding:18px;display:grid;gap:12px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.mbox h2{font-size:18px}
+.mbox img,.mbox video{max-width:100%;max-height:62vh;border-radius:8px;background:repeating-conic-gradient(#d9e3e1 0 25%,#fff 0 50%) 0 0/16px 16px;justify-self:center}
+.mrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.rec{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:var(--acc);color:#fff;font:600 13px Inter,sans-serif;padding:8px 14px;border-radius:999px;display:none}
+.view.recording .rec{display:block}
+</style>
+<div class="modal" id="exModal" hidden role="dialog" aria-modal="true" aria-labelledby="exTitle">
+  <div class="mbox">
+    <div class="mrow"><h2 id="exTitle">Export ready</h2><span class="info" id="exMeta" style="margin:0"></span></div>
+    <div id="exPrev"></div>
+    <div class="info" id="exNote" style="margin:0">If the file is not saved, right-click (or long-press) the preview and choose Save.</div>
+    <div class="mrow"><button class="pri" id="exSave">Download</button><button id="exClose">Close</button></div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const num = v => v == null ? undefined : (typeof v === 'number' ? v : (typeof v === 'bigint' ? Number(v) : (typeof v === 'string' ? (isNaN(+v) ? undefined : +v) : (v.length ? Number(v[0]) : undefined))));
+const str = v => v == null ? '' : (typeof v === 'string' ? v : (Array.isArray(v) && typeof v[0] === 'string' ? v.join('') : String(v)));
+
+/* ---------- NetCDF-3 reader (classic / 64-bit offset / CDF-5), lazy slices ---------- */
+const TSZ = {1:1,2:1,3:2,4:4,5:4,6:8,7:1,8:2,9:4,10:8,11:8};
+const NEED = new Error('need more header');
+function getv(dv, p, type){
+  switch(type){case 1:return dv.getInt8(p);case 2:return dv.getUint8(p);case 3:return dv.getInt16(p);case 4:return dv.getInt32(p);case 5:return dv.getFloat32(p);case 6:return dv.getFloat64(p);
+  case 7:return dv.getUint8(p);case 8:return dv.getUint16(p);case 9:return dv.getUint32(p);case 10:return Number(dv.getBigInt64(p));case 11:return Number(dv.getBigUint64(p));}
+}
+function decode(buf, type, n){
+  const dv = new DataView(buf), o = new Float32Array(n), s = TSZ[type];
+  if (type === 5) for (let i = 0; i < n; i++) o[i] = dv.getFloat32(i*4);
+  else if (type === 6) for (let i = 0; i < n; i++) o[i] = dv.getFloat64(i*8);
+  else for (let i = 0; i < n; i++) o[i] = getv(dv, i*s, type);
+  return o;
+}
+class NC3 {
+  static async open(file){
+    let size = Math.min(file.size, 1 << 16);
+    for(;;){
+      const dv = new DataView(await file.slice(0, size).arrayBuffer());
+      try { return new NC3(file, dv); }
+      catch(e){ if (e === NEED && size < file.size){ size = Math.min(file.size, size*4); continue; } throw e; }
+    }
+  }
+  constructor(file, dv){
+    this.file = file; let p = 4;
+    const ver = dv.getUint8(3); if (![1,2,5].includes(ver)) throw new Error('Unsupported NetCDF version ' + ver);
+    const need = n => { if (p + n > dv.byteLength) throw NEED; };
+    const u32 = () => { need(4); const v = dv.getUint32(p); p += 4; return v; };
+    const u64 = () => { need(8); const v = dv.getUint32(p)*4294967296 + dv.getUint32(p+4); p += 8; return v; };
+    const nn = ver === 5 ? u64 : u32, off = ver === 1 ? u32 : u64;
+    const name = () => { const n = nn(); need(n); const s = new TextDecoder().decode(new Uint8Array(dv.buffer, p, n)); p += Math.ceil(n/4)*4; return s; };
+    const atts = () => {
+      const tag = u32(), n = nn(), a = {};
+      for (let k = 0; k < n; k++){
+        const nm = name(), type = u32(), cnt = nn(), sz = TSZ[type]; need(cnt*sz);
+        if (type === 2) a[nm] = new TextDecoder().decode(new Uint8Array(dv.buffer, p, cnt)).replace(/\0+$/, '');
+        else { const v = []; for (let i = 0; i < cnt; i++) v.push(getv(dv, p + i*sz, type)); a[nm] = v; }
+        p += Math.ceil(cnt*sz/4)*4;
+      }
+      return tag ? a : {};
+    };
+    let numrecs = nn();
+    u32(); const nd = nn(); const dims = [];
+    for (let k = 0; k < nd; k++){ const nm = name(); dims.push({name:nm, len:nn()}); }
+    this.gatts = atts();
+    u32(); const nv = nn(); this.vars = {};
+    for (let k = 0; k < nv; k++){
+      const nm = name(), nid = nn(), ids = []; for (let i = 0; i < nid; i++) ids.push(nn());
+      const at = atts(), type = u32(), vsize = nn(), begin = off();
+      const isRec = ids.length > 0 && dims[ids[0]].len === 0;
+      this.vars[nm] = {name:nm, dims:ids.map(i => dims[i].name), lens:ids.map(i => dims[i].len), atts:at, type, vsize, begin, isRec};
+    }
+    const recs = Object.values(this.vars).filter(v => v.isRec);
+    this.recsize = recs.length === 1 ? recs[0].lens.slice(1).reduce((a,b) => a*b, 1)*TSZ[recs[0].type] : recs.reduce((a,v) => a + v.vsize, 0);
+    if ((numrecs === 0xFFFFFFFF || numrecs >= 2**53) && recs.length) numrecs = Math.floor((file.size - Math.min(...recs.map(v => v.begin)))/this.recsize);
+    this.numrecs = numrecs;
+    this.dimLens = Object.fromEntries(dims.map(d => [d.name, d.len || numrecs]));
+    for (const v of Object.values(this.vars)) v.shape = v.lens.map(l => l || numrecs);
+  }
+  has(n){ return n in this.vars; }
+  names(){ return Object.keys(this.vars); }
+  info(n){ return {shape:this.vars[n].shape}; }
+  attr(n, k){ return this.vars[n].atts[k]; }
+  gattr(k){ return this.gatts[k]; }
+  async readRec(n, t){
+    const v = this.vars[n]; if (!v.isRec) return this.readAll(n);
+    const cnt = v.shape.slice(1).reduce((a,b) => a*b, 1), sz = TSZ[v.type], o = v.begin + t*this.recsize;
+    return decode(await this.file.slice(o, o + cnt*sz).arrayBuffer(), v.type, cnt);
+  }
+  async readAll(n){
+    const v = this.vars[n];
+    if (!v.isRec){ const cnt = v.shape.reduce((a,b) => a*b, 1); return decode(await this.file.slice(v.begin, v.begin + cnt*TSZ[v.type]).arrayBuffer(), v.type, cnt); }
+    const cnt = v.shape.slice(1).reduce((a,b) => a*b, 1), sz = TSZ[v.type], nr = this.numrecs, span = (nr - 1)*this.recsize + cnt*sz;
+    if (span <= 262144){ // small span (e.g. the time axis): one request, then pick each record out of it
+      const buf = await this.file.slice(v.begin, v.begin + span).arrayBuffer(), out = new Float32Array(nr*cnt);
+      for (let t = 0; t < nr; t++) out.set(decode(buf.slice(t*this.recsize, t*this.recsize + cnt*sz), v.type, cnt), t*cnt);
+      return out;
+    }
+    const parts = new Array(nr); let next = 0;
+    const worker = async () => { while (next < nr){ const t = next++; parts[t] = await this.readRec(n, t); } };
+    await Promise.all(Array.from({length:Math.min(16, nr)}, worker));
+    const out = new Float32Array(parts.reduce((a,b) => a + b.length, 0)); let o = 0; for (const q of parts){ out.set(q, o); o += q.length; } return out;
+  }
+}
+
+/* ---------- NetCDF-4 / HDF5 via h5wasm (loaded on demand) ---------- */
+let h5ready = null, h5count = 0;
+function loadH5(){
+  if (!h5ready) h5ready = new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/h5wasm@0.10.3/dist/iife/h5wasm.js'; s.onload = () => h5wasm.ready.then(res, rej); s.onerror = () => rej(new Error('Could not load the NetCDF-4 reader')); document.head.appendChild(s); });
+  return h5ready;
+}
+const toF32 = v => { if (typeof v === 'number' || typeof v === 'bigint') return Float32Array.of(Number(v)); if (v instanceof Float32Array) return v; const o = new Float32Array(v.length); for (let i = 0; i < v.length; i++) o[i] = Number(v[i]); return o; };
+class H5 {
+  static async open(file){
+    const mod = await loadH5(); const path = '/f' + (h5count++) + '.nc';
+    busy('Copying ' + (file.size/1048576).toFixed(1) + ' MB into memory…');
+    mod.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+    return new H5(new h5wasm.File(path, 'r'));
+  }
+  constructor(f){ this.f = f; this.ds = {};
+    for (const k of f.keys()){ try { const o = f.get(k); if (o && Array.isArray(o.shape)) this.ds[k] = o; } catch(e){} } }
+  has(n){ return n in this.ds; }
+  names(){ return Object.keys(this.ds); }
+  info(n){ return {shape:this.ds[n].shape}; }
+  attr(n, k){ try { const a = this.ds[n].attrs[k]; return a ? a.value : undefined; } catch(e){ return undefined; } }
+  gattr(k){ try { const a = this.f.attrs[k]; return a ? a.value : undefined; } catch(e){ return undefined; } }
+  async readAll(n){ return toF32(this.ds[n].value); }
+  async readRec(n, t){ return toF32(this.ds[n].slice([[t, t+1]])); }
+}
+
+/* ---------- Zarr stores (format 2 and 3, consolidated metadata), from a URL or a local folder ---------- */
+const NUMCODECS = 'https://cdn.jsdelivr.net/npm/numcodecs@0.3.2/dist/';
+const ZTYPES = {f4:[4,'getFloat32'], f8:[8,'getFloat64'], i1:[1,'getInt8'], u1:[1,'getUint8'], b1:[1,'getUint8'], i2:[2,'getInt16'], u2:[2,'getUint16'], i4:[4,'getInt32'], u4:[4,'getUint32'], i8:[8,'getBigInt64'], u8:[8,'getBigUint64']};
+const V3TYPES = {float32:'f4', float64:'f8', int8:'i1', uint8:'u1', bool:'b1', int16:'i2', uint16:'u2', int32:'i4', uint32:'u4', int64:'i8', uint64:'u8'};
+const codecCache = {};
+async function inflate(bytes, fmt){ const r = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(fmt))); return new Uint8Array(await r.arrayBuffer()); }
+async function zDecompress(bytes, c){
+  if (!c) return bytes;
+  if (c.id === 'zlib') return inflate(bytes, 'deflate');
+  if (c.id === 'gzip') return inflate(bytes, 'gzip');
+  if (c.id === 'blosc' || c.id === 'zstd' || c.id === 'lz4'){
+    const key = JSON.stringify(c);
+    if (!codecCache[key]) codecCache[key] = import(NUMCODECS + c.id + '.js').then(m => m.default.fromConfig(c));
+    return new Uint8Array(await (await codecCache[key]).decode(bytes));
+  }
+  throw new Error('Zarr compressor "' + c.id + '" is not supported (use zlib, gzip, blosc, zstd or lz4).');
+}
+function zTyped(bytes, dt, n){
+  const [sz, get] = ZTYPES[dt.code], dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), o = new Float32Array(n), le = dt.little;
+  if (dt.code === 'f4' && le && bytes.byteOffset % 4 === 0 && bytes.byteLength >= n*4) return new Float32Array(bytes.buffer, bytes.byteOffset, n).slice();
+  for (let i = 0; i < n; i++){ const v = dv[get](i*sz, le); o[i] = typeof v === 'bigint' ? Number(v) : v; }
+  return o;
+}
+const zFill = f => f === null || f === undefined ? NaN : f === 'NaN' ? NaN : f === 'Infinity' ? Infinity : f === '-Infinity' ? -Infinity : typeof f === 'boolean' ? +f : +f;
+class ZarrStore { // keys from a base URL (ending in /) or from a Map of local files
+  constructor(base, files){ this.base = base; this.files = files; }
+  async get(key){
+    if (this.files){ const f = this.files.get(key); return f ? new Uint8Array(await f.arrayBuffer()) : null; }
+    const r = await fetch(this.base + key.split('/').map(encodeURIComponent).join('/'));
+    if (r.status === 404 || r.status === 403) return null;
+    if (!r.ok) throw new Error(key + ': HTTP ' + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  async json(key){ const b = await this.get(key); return b ? JSON.parse(new TextDecoder().decode(b)) : null; }
+}
+class ZarrSrc {
+  static async open(store, label){
+    const z = new ZarrSrc(); z.store = store; z.label = label; z.arr = {}; z.gatts = {}; z.skipped = [];
+    const meta = await store.json('.zmetadata');
+    if (meta && meta.metadata){
+      const m = meta.metadata; z.gatts = m['.zattrs'] || {}; z.format = 2;
+      for (const k of Object.keys(m)){
+        if (!k.endsWith('/.zarray')) continue; const n = k.slice(0, -8); if (n.includes('/')) continue;
+        const a = m[k], code = String(a.dtype).slice(1);
+        if (!ZTYPES[code] || a.order === 'F' || (a.filters && a.filters.length)){ z.skipped.push([n, a.shape.length < 3 ? null : !ZTYPES[code] ? 'data type ' + a.dtype + ' not supported' : a.order === 'F' ? 'Fortran order not supported' : 'Zarr filters not supported']); continue; }
+        z.arr[n] = {shape:a.shape, chunks:a.chunks.length ? a.chunks : [], dt:{code, little:String(a.dtype)[0] !== '>'}, fill:zFill(a.fill_value),
+          comps:a.compressor ? [a.compressor] : [], key:idx => n + '/' + (idx.length ? idx.join(a.dimension_separator || '.') : '0'), atts:m[n + '/.zattrs'] || {}};
+      }
+    } else {
+      const root = await store.json('zarr.json');
+      if (!root) throw new Error(label + ' has no .zmetadata or zarr.json. Write the store with consolidated metadata (croco_to_zarr.py does this).');
+      const cm = root.consolidated_metadata && root.consolidated_metadata.metadata;
+      if (!cm) throw new Error(label + ' is Zarr format 3 without consolidated metadata: in Python run zarr.consolidate_metadata("' + label + '").');
+      z.gatts = root.attributes || {}; z.format = 3;
+      for (const [n, a] of Object.entries(cm)){
+        if (a.node_type !== 'array' || n.includes('/')) continue;
+        const code = V3TYPES[a.data_type], codecs = a.codecs || [], bi = codecs.findIndex(c => c.name === 'bytes');
+        const bad = !code || bi < 0 || codecs.slice(0, bi).length || (a.chunk_grid && a.chunk_grid.name !== 'regular');
+        if (bad){ z.skipped.push([n, a.shape.length < 3 ? null : !code ? 'data type ' + a.data_type + ' not supported' : 'codecs not supported (' + codecs.map(c => c.name).join(', ') + ')']); continue; }
+        const comps = codecs.slice(bi + 1).map(c => { const cf = c.configuration || {};
+          if (c.name === 'gzip') return {id:'gzip'}; if (c.name === 'zstd') return {id:'zstd', level:cf.level || 0};
+          if (c.name === 'blosc') return {id:'blosc', cname:cf.cname, clevel:cf.clevel, shuffle:{noshuffle:0, shuffle:1, bitshuffle:2}[cf.shuffle] ?? 0, blocksize:cf.blocksize || 0};
+          if (c.name === 'crc32c') return null; return {id:c.name}; }).filter(Boolean);
+        const ke = a.chunk_key_encoding || {name:'default'}, sep = (ke.configuration && ke.configuration.separator) || (ke.name === 'v2' ? '.' : '/');
+        const endian = (codecs[bi].configuration || {}).endian || 'little';
+        z.arr[n] = {shape:a.shape, chunks:(a.chunk_grid.configuration.chunk_shape) || [], dt:{code, little:endian !== 'big'}, fill:zFill(a.fill_value), comps,
+          key:ke.name === 'v2' ? (idx => n + '/' + (idx.length ? idx.join(sep) : '0')) : (idx => n + '/' + ['c', ...idx].join(sep)), atts:a.attributes || {}};
+      }
+    }
+    if (!Object.keys(z.arr).length) throw new Error('No readable arrays in ' + label + '.');
+    return z;
+  }
+  has(n){ return n in this.arr; }
+  names(){ return Object.keys(this.arr); }
+  info(n){ return {shape:this.arr[n].shape}; }
+  attr(n, k){ return this.arr[n].atts[k]; }
+  gattr(k){ return this.gatts[k]; }
+  async chunk(n, idx){
+    const a = this.arr[n], cn = a.chunks.reduce((x, y) => x*y, 1);
+    let b = await this.store.get(a.key(idx));
+    if (!b) return new Float32Array(cn).fill(a.fill);
+    for (let i = a.comps.length - 1; i >= 0; i--) b = await zDecompress(b, a.comps[i]);
+    const o = zTyped(b, a.dt, cn);
+    if (isFinite(a.fill) && (a.dt.code === 'f4' || a.dt.code === 'f8')) for (let i = 0; i < cn; i++) if (o[i] === Math.fround(a.fill)) o[i] = NaN;
+    return o;
+  }
+  async read(n, t){ // whole array, or index t along the first dimension
+    const a = this.arr[n], nd = a.shape.length;
+    if (nd === 0) return Float32Array.of((await this.chunk(n, []))[0]);
+    const lo = a.shape.map(() => 0), hi = a.shape.slice(); if (t !== undefined){ lo[0] = t; hi[0] = t + 1; }
+    const oShape = hi.map((h, i) => h - lo[i]), out = new Float32Array(oShape.reduce((x, y) => x*y, 1));
+    const str = sh => { const s = new Array(sh.length); let acc = 1; for (let i = sh.length - 1; i >= 0; i--){ s[i] = acc; acc *= sh[i]; } return s; };
+    const oStr = str(oShape), cs = a.chunks, cStr = str(cs), list = [];
+    const rec = (i, idx) => { if (i === nd){ list.push(idx.slice()); return; } for (let c = Math.floor(lo[i]/cs[i]); c <= Math.floor((hi[i] - 1)/cs[i]); c++){ idx.push(c); rec(i + 1, idx); idx.pop(); } };
+    rec(0, []);
+    let next = 0;
+    const worker = async () => { while (next < list.length){ const idx = list[next++], data = await this.chunk(n, idx);
+      const st = idx.map((c, i) => Math.max(lo[i], c*cs[i])), en = idx.map((c, i) => Math.min(hi[i], (c + 1)*cs[i]));
+      const copy = (i, oo, co) => {
+        if (i === nd - 1){ const s0 = st[i], c0 = co + (s0 - idx[i]*cs[i]); out.set(data.subarray(c0, c0 + en[i] - s0), oo + (s0 - lo[i])); return; }
+        for (let g = st[i]; g < en[i]; g++) copy(i + 1, oo + (g - lo[i])*oStr[i], co + (g - idx[i]*cs[i])*cStr[i]);
+      };
+      copy(0, 0, 0); } };
+    await Promise.all(Array.from({length:Math.min(12, list.length)}, worker));
+    return out;
+  }
+  async readAll(n){ return this.read(n); }
+  async readRec(n, t){ return this.read(n, t); }
+}
+function zarrFromFolder(fileList){ // a picked folder may hold one store or several (e.g. croco_his.zarr and croco_grd.zarr)
+  const files = [...fileList], path = f => f.webkitRelativePath || f.name, dir = p => p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+  let roots = [...new Set(files.filter(f => /(^|\/)(\.zmetadata|zarr\.json)$/.test(path(f))).map(f => dir(path(f))))];
+  roots = roots.filter(r => !roots.some(o => o !== r && (o === '' || r.startsWith(o + '/')))).sort(); // drop array folders inside a store
+  return roots.map(r => {
+    const pre = r ? r + '/' : '', map = new Map();
+    for (const f of files){ const p = path(f); if (p.startsWith(pre)) map.set(p.slice(pre.length), f); }
+    return {name:r.split('/').pop() || 'store.zarr', store:new ZarrStore(null, map)};
+  });
+}
+
+/* ---------- Composite dataset (output + optional grid file) ---------- */
+class DS {
+  constructor(srcs, label){ this.srcs = srcs; this.label = label; }
+  src(n){ return this.srcs.find(s => s.has(n)); }
+  has(n){ return !!this.src(n); }
+  names(){ return [...new Set(this.srcs.flatMap(s => s.names()))]; }
+  info(n){ return this.src(n).info(n); }
+  attr(n, k){ const s = this.src(n); return s ? s.attr(n, k) : undefined; }
+  gattr(k){ for (const s of this.srcs){ const v = s.gattr(k); if (v !== undefined) return v; } }
+  post(n, a){
+    const fv = num(this.attr(n, '_FillValue') ?? this.attr(n, 'missing_value')), sf = num(this.attr(n, 'scale_factor')), ao = num(this.attr(n, 'add_offset'));
+    for (let i = 0; i < a.length; i++){ let x = a[i]; if ((fv !== undefined && x === Math.fround(fv)) || Math.abs(x) > 1e30){ a[i] = NaN; continue; } if (sf !== undefined) x *= sf; if (ao !== undefined) x += ao; a[i] = x; }
+    return a;
+  }
+  async readAll(n){ return this.post(n, await this.src(n).readAll(n)); }
+  async readRec(n, t){ return this.post(n, await this.src(n).readRec(n, t)); }
+}
+
+/* ---------- s-coordinates ---------- */
+function stretch(N, ths, thb, w){
+  const sc = [], cs = [], n = w ? N + 1 : N;
+  for (let k = 0; k < n; k++){
+    const s = w ? (k - N)/N : (k + 0.5 - N)/N;
+    let c = ths > 0 ? (1 - Math.cosh(ths*s))/(Math.cosh(ths) - 1) : -s*s;
+    if (thb > 0) c = (Math.exp(thb*c) - 1)/(1 - Math.exp(-thb));
+    sc.push(s); cs.push(c);
+  }
+  return {sc, cs};
+}
+function zLevels(G, zeta, sc, cs){
+  const n = sc.length, ML = G.M*G.L, z = new Float32Array(n*ML), hc = G.hc;
+  for (let p = 0; p < ML; p++){
+    const h = Math.max(G.h[p], 0.1), ze = zeta && isFinite(zeta[p]) ? zeta[p] : 0;
+    for (let k = 0; k < n; k++){
+      let zz;
+      if (G.vtr === 2){ const z0 = (hc*sc[k] + cs[k]*h)/(hc + h); zz = ze + (ze + h)*z0; }
+      else { const z0 = hc*(sc[k] - cs[k]) + cs[k]*h; zz = z0 + ze*(1 + z0/h); }
+      z[k*ML + p] = zz;
+    }
+  }
+  return z;
+}
+
+/* ---------- Synthetic demo fjord (computed on demand) ---------- */
+function makeDemo(){
+  const L = 160, M = 52, N = 24, nt = 49, dt = 1800, om = 2*Math.PI/(12.42*3600);
+  const sig = x => 0.5*(1 + Math.tanh(x));
+  const x = new Float32Array(M*L), y = new Float32Array(M*L), h = new Float32Array(M*L), mask = new Float32Array(M*L), pm = new Float32Array(M*L).fill(1/500), pn = new Float32Array(M*L).fill(1/500);
+  const yc = xx => 13 + 3.2*Math.sin(2*Math.PI*xx/42), wid = xx => 2.2 + 3.2*xx/80;
+  for (let j = 0; j < M; j++) for (let i = 0; i < L; i++){
+    const p = j*L + i, xx = i*0.5, yy = j*0.5; x[p] = xx*1000; y[p] = yy*1000;
+    const d = Math.abs(yy - yc(xx))/wid(xx);
+    const hmax = (360 - 280*Math.exp(-(((xx - 28)/3.2)**2)))*(1 - Math.exp(-(xx + 0.6)/5));
+    mask[p] = d < 1 && i < L ? 1 : 0;
+    h[p] = mask[p] ? Math.max(6, 6 + (hmax - 6)*(1 - d**2.4)) : 4;
+  }
+  const G0 = {M, L, h, hc:10, vtr:2}, R = stretch(N, 6, 2, false);
+  const zetaAt = t => { const z = new Float32Array(M*L), tt = t*dt; for (let p = 0; p < M*L; p++){ const xx = (p % L)*0.5; z[p] = mask[p] ? 0.9*Math.cos(om*tt - 0.15*xx/80) : 0; } return z; };
+  const fields = t => {
+    const tt = t*dt, ze = zetaAt(t), zr = zLevels(G0, ze, R.sc, R.cs), ML = M*L;
+    const T = new Float32Array(N*ML), S = new Float32Array(N*ML), U = new Float32Array(N*ML), V = new Float32Array(N*ML);
+    for (let j = 0; j < M; j++) for (let i = 0; i < L; i++){
+      const p = j*L + i; if (!mask[p]) continue;
+      const xx = i*0.5, th = Math.atan(3.2*2*Math.PI/42*Math.cos(2*Math.PI*xx/42)), cr = (j*0.5 - yc(xx))/wid(xx);
+      const D = 9 + 14*xx/80 + 7*Math.sin(om*tt - 2*Math.PI*xx/18)*Math.exp(-(((xx - 30)/14)**2));
+      const Ss = 12 + 18*Math.pow(xx/80, 0.7) - 3*Math.exp(-(((xx - 6 - 0.4*(tt/3600))/5)**2));
+      const inner = xx < 28 ? 1 : Math.exp(-(((xx - 28)/4)**2));
+      const Ts = 3.5 + 7*Math.pow(xx/80, 0.8);
+      const tide = 0.22*Math.sin(om*tt)*(0.25 + xx/80);
+      for (let k = 0; k < N; k++){
+        const z = zr[k*ML + p], up = sig((z + D)/3.5), q = k*ML + p;
+        S[q] = 34.1 - 0.5*inner + (Ss - 34.1 + 0.5*inner)*up + 0.15*Math.sin(om*tt)*Math.exp(-(((z + 60)/25)**2));
+        T[q] = 7.2 - 0.6*inner + 1.8*sig((z + 70)/18) + (Ts - 9)*up + 0.4*Math.sin(om*tt - xx/9)*Math.exp(-(((z + D + 15)/10)**2));
+        const sp = 0.42*up*(1 - Math.exp(-xx/4))*(1 - 0.35*cr*cr) - 0.09*Math.exp(-(((z + D + 22)/14)**2)) + tide;
+        U[q] = sp*Math.cos(th); V[q] = sp*Math.sin(th) + 0.05*cr*up;
+      }
+    }
+    return {T, S, U, V, ze};
+  };
+  let cacheT = -1, cacheF = null;
+  const F = t => { if (t !== cacheT){ cacheF = fields(t); cacheT = t; } return cacheF; };
+  const stag = (a, nk, du) => { // rho -> u (du=1) or v (du=0)
+    const Lo = du ? L - 1 : L, Mo = du ? M : M - 1, o = new Float32Array(nk*Mo*Lo);
+    for (let k = 0; k < nk; k++) for (let j = 0; j < Mo; j++) for (let i = 0; i < Lo; i++){
+      const a1 = k*M*L + j*L + i, a2 = du ? a1 + 1 : a1 + L; o[k*Mo*Lo + j*Lo + i] = 0.5*(a[a1] + a[a2]);
+    }
+    return o;
+  };
+  const meta = {
+    h:{shape:[M,L], all:() => h}, mask_rho:{shape:[M,L], all:() => mask}, x_rho:{shape:[M,L], all:() => x}, y_rho:{shape:[M,L], all:() => y},
+    pm:{shape:[M,L], all:() => pm}, pn:{shape:[M,L], all:() => pn}, Cs_r:{shape:[N], all:() => Float32Array.from(R.cs)}, sc_r:{shape:[N], all:() => Float32Array.from(R.sc)},
+    hc:{shape:[], all:() => Float32Array.of(10)}, scrum_time:{shape:[nt], all:() => Float32Array.from({length:nt}, (_, t) => t*dt), a:{units:'second', long_name:'time since initialization'}},
+    zeta:{shape:[nt,M,L], rec:t => zetaAt(t), a:{long_name:'free-surface', units:'meter'}},
+    temp:{shape:[nt,N,M,L], rec:t => F(t).T.slice(), a:{long_name:'potential temperature', units:'Celsius'}},
+    salt:{shape:[nt,N,M,L], rec:t => F(t).S.slice(), a:{long_name:'salinity', units:'PSU'}},
+    u:{shape:[nt,N,M,L-1], rec:t => stag(F(t).U, N, 1), a:{long_name:'u-momentum component', units:'meter second-1'}},
+    v:{shape:[nt,N,M-1,L], rec:t => stag(F(t).V, N, 0), a:{long_name:'v-momentum component', units:'meter second-1'}},
+    uwnd:{shape:[nt,M,L], rec:t => { const o = new Float32Array(M*L), ph = om*t*dt; for (let p = 0; p < M*L; p++){ const xx = (p % L)*0.5, yy = Math.floor(p/L)*0.5; o[p] = 7 + 4*Math.sin(ph*0.5) + 2.5*Math.sin(2*Math.PI*(yy/24) + ph) - 3*Math.exp(-xx/12); } return o; }, a:{long_name:'surface u-wind component', units:'meter second-1'}},
+    vwnd:{shape:[nt,M,L], rec:t => { const o = new Float32Array(M*L), ph = om*t*dt; for (let p = 0; p < M*L; p++){ const xx = (p % L)*0.5; o[p] = 3*Math.cos(2*Math.PI*xx/42 + ph*0.5) + 1.5*Math.sin(ph); } return o; }, a:{long_name:'surface v-wind component', units:'meter second-1'}},
+    w:{shape:[nt,N+1,M,L], rec:t => { const o = new Float32Array((N+1)*M*L), ph = Math.sin(om*t*dt); for (let k = 0; k <= N; k++) for (let p = 0; p < M*L; p++){ if (!mask[p]) continue; const xx = (p % L)*0.5, g = -(xx - 28)/3*Math.exp(-(((xx - 28)/3)**2)); o[k*M*L + p] = 2.5e-3*g*ph*Math.sin(Math.PI*k/N) + 4e-4*Math.exp(-xx/5)*Math.sin(Math.PI*k/N); } return o; }, a:{long_name:'vertical momentum component', units:'meter second-1'}}
+  };
+  const src = {has:n => n in meta, names:() => Object.keys(meta), info:n => ({shape:meta[n].shape}), attr:(n, k) => (meta[n].a || {})[k],
+    gattr:k => ({theta_s:6, theta_b:2, hc:10, VertCoordType:'NEW', title:'Synthetic fjord demo'})[k],
+    readAll:async n => meta[n].all ? meta[n].all() : meta[n].rec(0), readRec:async (n, t) => meta[n].rec ? meta[n].rec(t) : meta[n].all()};
+  return new DS([src], 'Synthetic demo fjord (sample data, not a model run)');
+}
+
+/* ---------- App state ---------- */
+const S = {ds:null, G:null, t:0, nt:1, vars:[], v:null, cm:'thermal', cmk:'thermal', vmin:0, vmax:1, exag:1, playing:false, token:0, cache:new Map(), field:null};
+/* cmocean colormaps (Thyng et al. 2016, https://matplotlib.org/cmocean/), 128 samples each from cmocean v3.0.3 */
+const CMO = {"thermal":"04233304253705263b05273f052943062a47072b4b072c50082e54092f590b305d0c30620e316710326c13337216337719337c1c34821f348723348c2734912c339530339935339c39339e3e349f4234a04635a049369f4d379f50399e533a9d563b9c593d9b5c3e9a5f3f996241986542976743966a45956d4694704794724893754a92784b917a4c917d4d90804e8f83508f85518e88528d8b538d8e548c90558b93568b96578a9958899c59899f5a88a25b87a55c86a85d85ab5d84ae5e83b26081b56180b8627ebb627dbe637bc1647ac46578c76676ca6774cd6872d06970d36a6ed66c6cd86d6adb6e68de7065e07163e37260e5745ee7765bea7859ec7956ee7b54ef7e52f1804ff3824df4854bf58749f68a47f78c45f88f43f99242fa9541fa983ffb9b3efb9e3efba13dfca43dfca73cfcaa3cfcae3cfcb13cfbb43dfbb73dfbbb3efabe3ffac140f9c441f9c842f8cb43f7ce45f7d246f6d547f5d849f4dc4bf3df4cf2e24ef1e650efe951eeed53edf055ebf457eaf759e8fa5b","haline":"2a186c2a19712b19752c1a7a2d1a7f2e1b842e1c892e1c8e2e1d932e1e982d209c2c229f2a25a12829a3252da32230a32034a21d37a11b3aa0183d9e16409d14439c12459b1048990f4a980d4d970d4f960c51950c53940d55930d57920e59910f5b90115d8f125f8f14618e15638e17648d18668c1a688c1c6a8c1d6b8b1f6d8b216f8b22718a24728a26748a27768a2977892a79892b7b892d7c892e7e892f8089318289328388338588348788358988378a88388c88398e883a90873b91873c94873d96873e98863f9986419b86429d85439f8544a18445a38446a48348a68249a8824aaa814cac804dae7f4faf7e51b17d52b37c54b57b56b77a58b8795bba775dbc765fbe7562bf7365c17268c3706bc46e6ec66d71c86b75c96978cb687ccc6680ce6484cf6289d0618dd25f92d35e97d45d9bd55ca0d65ca5d75caad85cafd95db4da5eb8db60bddc62c1dd64c6de66cadf69cee06cd2e16fd6e272dae375dee479e1e57ce5e680e9e783ece987f0ea8af3eb8ef7ec92faee96fdef9a","solar":"33141836151938151a3b161b3d171c40181d42191d451a1e471a1f4a1b204c1c204f1c21511d22541e22561f23591f235b20235e21246021246322246523246823256a24256d25256f25257226257427247728247929247b2a247e2b23802c23822d22842e22872f218930218b31208d331f8f341f91361e93371d94391d963a1c983c1c9a3e1b9b401a9d411a9f4319a04519a24718a34918a54a17a64c17a84e16a95016ab5216ac5415ad5615af5814b05a14b15c14b25e14b46013b56213b76513b86813b96a13ba6c13bb6e13bc7013be7213bf7413c07613c17914c27b14c37d14c47f15c58115c68416c78616c78817c88a17c98c18ca8f19cb9119cc931acd961bce981cce9a1ccf9c1dd09f1ed1a11fd1a420d2a621d3a822d4ab23d4ad24d5af25d6b226d6b427d7b728d7b92ad8bc2bd9be2cd9c12ddac32edac62fdbc831dbcb32dccd33dcd034ddd236ddd537ddd738deda39dedd3bdedf3cdfe23ddfe53fdfe740e0ea41e0ed43e0f044e0f245e0f547e0f848e0fb49e1fd4b","ice":"040613050715070918090b1b0b0d1e0d0e210f102411122713132a15152c17172f1818321a1a351c1c381e1d3b1f1f3e21204123224425234726254a28264e2928512b29542c2b572e2c5a2f2e5e312f6132316433326735346b36356e373771383975393a783a3c7b3b3e7f3c3f823c41853d43893e458c3e478f3e49923f4a953f4c973f4f9a3f519d3f539f3f55a13f57a33f59a53e5ca73e5ea93e60ab3e62ac3e65ad3e67af3e69b03f6bb13f6eb23f70b34072b44074b54176b64279b7437cb8447eb94580b94682ba4785bb4887bc4989bc4b8bbd4c8dbe4e8fbf4f91bf5194c05296c15498c2559ac2579cc3599ec45ba0c55da2c55fa4c660a7c762a9c864abc967adc969afca6bb1cb6db3cc6fb5cd72b8ce74bace77bccf79bed07cc0d17fc2d282c4d385c6d388c8d48bcad58eccd692ced795d0d899d2d99cd4daa0d6dca4d7dda8d9deabdbe0afdde1b3dfe3b7e1e4bae3e6bee5e7c2e6e9c6e8ebc9eaedcdecefd1eef0d5f0f2d8f2f4dcf4f6e0f6f8e3f9fae7fbfbeafdfd","gray":"0000000000000101010202020303030404040505050707070909090b0b0b0d0d0d100f0f1211111413131615151817171a19191c1b1b1d1d1d1f1f1f2121212323232525242726262928282b2a2a2c2c2c2e2e2e30302f3231313433333535353737373939383b3a3a3d3c3c3e3e3e4040404242414443434645454747474949484b4b4a4d4c4c4f4e4e5050505252515454535655555857575a59595b5b5a5d5d5c5f5e5e6160606362626564646666656868676a6a696c6b6b6e6d6d706f6f7372717474737676757878777a7a797c7c7b7e7d7d807f7f8281818483838685858887878a89898c8b8b8e8d8d908f8f9291919493939695959897979a99999c9b9b9e9e9da0a09fa2a2a1a4a4a3a6a6a5a8a8a7abaaa9adacacafafaeb1b1b0b3b3b2b6b5b4b8b7b6babab9bcbcbbbebebdc1c0bfc3c3c2c5c5c4c8c7c6cacac9cccccbcfcecdd1d1d0d3d3d2d6d6d4d8d8d7dbdad9dddddce0dfdee2e2e1e5e4e3e7e7e6eaeae8ececebefefedf2f1f0f4f4f3f7f7f5f9f9f8fcfcfbfffffd","oxy":"4005054306064706074906074d070850070954070a57070b5b070c5d070c62070d64070e68070e6b060f6f060f72060f76050f79050f7d050e7f060d83080c850a0b880e0a8a11098d15088f18085050505251515454535655555857575959585c5b5b5d5d5c5f5f5e6160606363626564646766666868676b6a6a6c6c6b6f6e6e70706f7272717473737676757877777a7a797c7b7b7e7e7d81807f8282818584838686858988878a8a898d8c8c8e8e8d9190909292919595949796959999989c9b9a9e9e9da0a09fa3a2a1a4a4a3a7a6a6a9a8a7ababaaadadacb0afaeb1b1b0b4b4b3b7b7b6b9b8b7bbbbbabdbdbcc0c0bfc2c2c1c5c5c3c7c6c5cac9c8cccbcacececdd0d0cfd3d3d2d5d5d4d8d8d7dadad9dddddcdfdfdee2e2e1e4e4e3e8e7e6eae9e8ededebefefeef2f2f1f4f4f3f6fd67f4fc62f0f95aeef754ebf34beaf145eaed3eeaea3be9e637e9e334e8df31e8dc30e7d82de7d52be6d129e5cf28e5cb26e4c825e3c423e2c221e1be20e0bb1fdfb81ddfb51cddb11addaf19","deep":"fdfeccf9fccaf5fac7f1f9c5edf7c3e9f6c0e5f4bee1f3bcddf2bad9f0b8d4efb6d0edb4ccecb3c8eab1c4e9afbfe7aebbe6acb7e5abb2e3aaaee2a9aae0a8a5dfa7a1dda69cdca598daa494d9a490d7a48bd6a387d4a383d3a37fd1a37ccfa378cea375cca371caa36ec8a36bc6a369c4a466c2a464c1a462bfa460bda45ebba45cb9a45ab7a459b4a458b2a456b0a455aea354aca353aaa352a8a351a6a250a4a24fa2a24fa0a24e9ea14d9ca14c9aa04b98a04b96a04a949f49929f49909e488d9d478b9d46899d46879c45859c44839b44819b437f9a437d9a427b994279994177994075984073984071973f6f973f6d973e6b963e69963e67953e65953e63943e61943e5f933e5c933e5a923e58923e56913f54903f528f404f8d404d8c414b8a41498841478541458342438041417d41407a413e76403c73403b703f396c3f38693e36663d35623c335f3b325c3a3058392f55382d52372c4f362a4c35294934284632264331254030233d2f223a2d20372c1f342b1d32291c2f281a2c","dense":"e6f1f1e3efefdfedeedcecedd8eaecd5e9ebd1e7eacee5e9cbe4e8c7e2e7c4e0e6c1dfe6bedde5badbe5b7dae4b4d8e4b1d6e3aed4e3abd3e3a8d1e3a5cfe2a2cee29fcce29ccae29ac8e297c6e294c5e292c3e28fc1e28dbfe28abde388bbe386b9e384b7e382b5e380b3e37fb1e47dafe47bade47aabe479a9e478a7e477a5e476a3e575a0e5759ee5749ce4749ae47397e47395e47393e37390e3738ee2748be27489e17487e07584df7582de757fdd767ddc767bdb7678da7776d87773d77870d4786ed2786bd17969cf7966cd7964cb7962c97960c7795dc4795bc27959c07957bd7954bb7952b87950b6784eb3784cb1784aae7748ab7746a97743a67641a3763fa0753d9d743b9b743a9873389572369272348f71328c7030886f2e856e2d826d2b7f6c297c6b28796a267568247267236f66216c652068631f65621d62601c5e5f1b5b5d1a585b19545a185158174e56164b5415485215445014414e133e4b133b49123847123645113342113040102e3e102b3b0f29390f27360e24","algae":"d7f9d0d4f7cdd2f5cacff4c7cdf2c4caf0c1c8eebec5ecbbc3ebb9c0e9b6bee7b3bbe5b0b9e4adb6e2abb4e0a8b1dea5afdda2acdba0aada9da7d89aa4d698a2d5959fd3929dd1909ad08d97ce8b95cd8892cb868fca838cc8818ac77e87c57c84c47a81c2777ec1757bbf7378be7175bc6e72bb6c6fb96a6cb86869b66666b56462b4625fb2605bb15e58af5d54ae5b50ad594cab5848aa5744a8553fa7543ba65437a45332a3522ea1522aa052269e51229c511e9b511b99511897501596501093500e91500c8f4f0a8e4f098c4f088a4e07884e07864d07854d07834c08814c087f4b097d4b0a7c4a0b7a490c78490d76480e74470f7347107146116f45126d44136b43146a4314684215664116644016623f17613e175f3d185d3c185b3b195a3a1958391956381954371a53361a51351a4f341a4d331a4c321a4a301a482f1a472e1a452d1a432c19412b194029193e28193c27183b2618392418372317352217342016321f16301e152f1c152d1b142b1a142918132817122616122414","matter":"feedb0fdeaadfde8abfde5a8fde2a5fcdfa3fcdca0fcda9dfbd79bfbd498fbd196fbcf93facc91fac98efac68cf9c38af9c187f9be85f8bb83f8b880f8b67ef7b37cf7b07af6ae78f6ab76f5a874f5a572f5a370f4a06ef49d6cf39a6af29868f29567f19265f18f63f08d62ef8a60ef875fee855eed825ced7f5bec7c5aeb7a59ea7758e97457e97256e86f55e76c55e66a54e56754e36453e26253e15f53e05d53df5a53dd5853dc5553da5353d95053d74e54d54c54d44a55d24755d04556cd4257cb4057c93e58c73d59c53b59c3395ac1375bbf365bbd345cba325db8315db62f5eb32e5fb12d5faf2b60ac2a60aa2961a72861a52662a32562a024629e23639b2263992263962163932063911f638e1e638c1e63891d63861d63841c63811c637e1b627c1b62791a61761a61741a607119606e195f6b195e69195d66185c63185b61185a5e18595b17585917575617555316545116534e16514b155049154e46144d44144b41134a3e13483c12473912453711433411413210402f0f3e","turbid":"e9f6abe8f3a8e6f1a5e5efa2e4ec9fe3ea9ce2e89ae1e597e0e394dfe191dedf8edddc8bdcda88dbd886dad583d9d380d8d17ed7cf7bd6cc78d5ca76d4c873d3c671d3c36ed2c16cd1bf69d0bd67cfbb65ceb862cdb660ccb45ecbb25ccab05acaae58c9ab56c8a954c7a752c6a551c5a34fc4a14dc39f4cc29c4ac19a49c09848bf9647bd9445bc9244bb9043ba8e42b98c42b78a41b68940b58740b3853fb2833eb1813eaf7f3dae7d3dac7c3dab7a3ca9783ca8773ca6753ca4733ba3723ba06f3b9e6e3b9d6c3b9b6b3b99693b97683a96663a94653a92633a90623a8e603a8c5f3a8a5e3a885c3a865b39845a398258398057397e56397c54387a5338785238765138744f37724e37704d376e4c366c4b366a49356748356547346346346145335f43335d42325b4132594031573f30553e30533c2f513b2f4f3a2e4d392d4a382c48362c46352b44342a4233294032293e30283c2f273a2e26382d25362b24342a243229233028222e26212c25202a241f28231e26211d24201c221f1b","speed":"fffdcdfefac9fcf8c5fbf6c0f9f3bcf8f1b8f7eeb4f6ecaff4eaabf3e7a7f1e5a2f0e39eefe19aedde96ecdc91eada8de9d889e7d684e6d480e4d27be3cf77e1cd73dfcc6eddca6adbc866d9c661d7c45dd5c259d3c155d1bf51cebd4cccbc48c9ba45c7b941c4b73dc1b639beb436bbb332b8b22fb5b02bb2af28afae25acad22a9ab1fa5aa1ca2a9199fa8179ba61498a51295a40f91a30d8ea20b8aa009879f08839e07809d067c9c06799a067599067198066e97076a950866940963930b5d910d5a900f568e10528d124f8c134b8a154889164488184086193d851b39831c36821e32801f2f7f202c7d21287c23257a242278251f77261c75271a7327177228157029126e2a106c2a0f6b2b0d692b0c672c0b652c0b632c0b622d0b602d0b5e2d0c5c2d0d5a2d0e582d0f562c10542c10532c11512c124f2b134d2b144b2a15492a164729164528174327174127183f26183e25193c24193a2319382219362119341f19321e19301d192e1c192c1a192b19182917182716182514172313","amp":"f1edecf0ebe9efe8e7eee6e4ede3e1ece1deebdfdceadcd9e9dad6e8d8d3e7d5d0e6d3cde6d1cae5cec8e4ccc5e3c9c2e2c7bfe2c5bce1c3b9e0c0b6dfbeb3dfbcb0deb9aeddb7abddb5a8dcb2a5dbb0a2dbae9fdaac9cd9a999d8a796d8a594d7a291d6a08ed69e8bd59c88d49985d49782d3957fd2927dd2907ad18e77d08c74d08971cf876fce856ccd8369cd8066cc7e64cb7c61cb795eca775bc97559c87256c87054c76e51c66b4ec5694cc56749c46447c36244c25f42c15d3fc05b3dbf573abe5438bd5235bd4f33bc4d31bb4a30ba482eb9452cb8422bb74029b53d28b43b27b33826b23525b03325af3024ae2d24ac2b24aa2824a92624a72424a52125a31f25a11d259f1b269d19269b17279915279714289413289211289010298d10298b0f29880f29850e29830e29800e297d0e297b0e29780e28750e28730e27700e276d0e266b0f25680f25650f24630e23600e225d0e215b0e20580e1f560e1e530d1d510d1c4e0d1a4b0c19490c18460b17440b16410a143f0a133c0912","tempo":"fff6f4fcf4f1f9f2eef7f0ebf4eee8f1ece5eeeae2ebe9dfe9e7dde6e5dae3e3d7e0e2d4dde0d1dbdecfd8ddccd5dbc9d2d9c7cfd8c4ccd6c1c9d4bfc6d3bcc3d1bac0d0b7bdceb5bacdb3b7cbb0b4caaeb1c8acaec7aaabc5a8a8c4a5a4c3a3a1c1a19ec09f9bbe9e97bd9c94bc9a91ba988db9978ab79586b69383b5927fb3907cb28f78b18e74af8d71ae8b6dad8a69ab8965aa8861a9875da78659a68556a48552a3844ea18349a083459f82419d823d9c813a9a813698803297802e958029937f25917f228f7e1f8d7e1c8c7e1a8a7d17887d16867c14847c13837b12817b117f7a117d79117b79117978117777127676127476137275147074146e73156c72166a7117687017666f18656e19636d19616c1a5f6b1a5d6a1a5b691b59681b58671b56661c54651c52631c50621c4e611c4c601c4b5f1c495e1c475d1c455b1c435a1c42591c40581b3e571b3c561b3a541b38531a36521a35511a335019314f192f4d182d4c182b4b18294a172749172548162347162146151f45151d44","rain":"eeedf3edebf0ebe9eceae7e9e8e5e6e7e3e3e5e1e0e4dedde3dcdae2dad6e0d8d3dfd6cfded4cbddd1c7dccfc3dbcdbfdbcbbcdac9b8d8c7b4d7c5b0d6c3acd5c1a8d3bfa4d1bea0cfbc9cccbb99c9ba96c6b994c3b791c0b68fbcb58db9b48cb5b38ab2b289aeb187abb086a8ae85a4ad84a1ac829dab819aaa8096a97f93a87e90a77d8ca57c89a47b85a37a82a2787ea1777aa076779f75739d756f9c746b9b73679a726499715f98715b977057956f53946f4f936e4a926e46916e418f6e3a8d6d368c6d318b6e2d896e29886e24866e20856e1c836e19816e15806e127e6e0f7c6e0c7b6e0a796e08776e06756e05746e04726e04706d036e6d036c6d046b6d04696c05676c07656b08636b0a616a0c5f6a0e5e69105c68125a671458671656661754651952641a50631c4e611d4c601e4a5f1f485d21475c21455a224359234157243f56243d54243b5225395125374f25364d25344c25324a253048252e47252c45252a4424284224274124253f23233e23213d221f3b221d3a221b38","phase":"a8780dab7611ae7414b17218b3701bb66e1eb96c22bb6a25be6828c0662bc2642ec56132c75f35c95d38cb5a3ccd583fcf5643d05347d2514bd44e4fd54b53d74957d8465cd94361db4066dc3d6bdd3a70dd3876de357bde3281df2f87df2d8ddf2a93de289ade27a0dd26a6dc25adda25b3d926b9d727bed529c4d32bc9d12ececf31d3cc34d7c937dbc63adfc33ee2c041e5bd45e8b948ebb64bedb24fefae52f0aa55f1a759f3a25cf39e5ff49a62f49565f49168f48c6bf3876df38270f17b74ef7677ee7079ec6b7be9667ee76080e45a82e15584de4f86da4a87d74589d3408acf3b8ccb368dc7328ec22e8fbe2a90ba2791b62492b22192ae1f93aa1d94a61b94a219959e18959a16969614969213978e11978a0f97860d98820c987e0b99790b99750d99700f9a6b139a66179a611c9a5b219a55279a4f2e9a493599433c993c4398364b972f5396295a942361931e6891196f9016748e137a8c117f8b0f84890e88870e8d850d91830d95820d99800d9d7e0da17c0da47a0da8780d","topo":"281a2c2b1d322d203730233d322643352949372c4f392f553b325c3d35623f3869403b70413e7641417d414583414988404d8c3f528f3e56913e5a923e5f933e63943e67953e6b963f6f97407398417799427b99437f9a44839b46879c478b9d488f9e4a939f4b97a04d9ba14e9fa150a3a251a7a353aba356afa458b3a45bb8a45fbca463c0a467c3a46dc7a373cba37acea381d2a389d5a392d8a49adba5a3dea6ace1a8b5e4aabde7adc6eab0ceecb3d7efb7dff2bbe7f5bfeff8c4f7fbc80e2715102a16122e1714321816351a17391b193c1c1b401c1c431d1e471e204a1e234e1e27511e2d531f3356223958253f5b28445d2b49602f4e62315465345967365e6a38646c3a696f3b6e713c73743d79763e7e793f837b3f897e408e80409483409985409f8840a48a3faa8d3fb08f3fb6923fbc943ec19741c49b48c69f50c8a357cba75ecdab65cfb06cd1b473d3b87ad5bd81d7c188dac68fdcca96decf9de0d3a4e3d8abe5dcb2e8e1b9eae6c0edeac7f0efcff2f4d6f5f9ddf9fde4","balance":"181c431a1f491c224f1e255520275b212a62232d69252f6f26327627347d283784293a8c293c93293f9a2942a22745a92548b0214cb61c50ba1655bd1059be0c5ebe0a62be0b66bd0f6abd136ebc1972bb1e76bb237aba297dba2e81ba3384ba3888ba3e8bba438fba4892ba4e95ba5399ba599cbb5f9fbb65a2bc6ba5bc71a8bd78abbe7eaebf85b1c08bb4c291b7c398bac59ebcc7a4bfc9aac2cbb0c5cdb6c9cfbcccd2c1cfd4c7d2d7cdd5d9d3d9dcd8dcdedee0e1e3e3e4e9e7e7eeeaeaf0eae9eee5e3ece0deeadcd8e8d7d2e6d2cde5cec7e3c9c1e1c4bbe0c0b5dfbbb0ddb6aadcb2a4daad9ed9a998d8a493d69f8dd59b87d39681d2927cd18d76cf8970ce846bcd7f65cb7b60ca765bc87255c76d50c5684bc36346c25f41c05a3cbe5538bd5034bb4b30b9452cb74029b43b27b23525af3024ac2b24a92624a52125a11d259d19269916279413289010298b0f29860e29800e297b0e29760e28700e276b0f25650f24600e225b0e20560e1e510d1c4b0c19460b17410a143c0912","delta":"11204014224616254c1928531b2a5a1e2d6020306722326f24357625377e263a86273d8d25409423449820499b1e4d9c1c529d1b569d1b5a9e1b5e9f1b639f1c67a01d6aa01e6ea12072a22276a3247aa4267ea52882a62b85a62e89a7308da83391a93795aa3a98ab3e9cac42a0ad47a3ae4da7af53aab05aaeb061b1b169b4b371b7b479bab581bdb788c0b990c3bc97c5be9ec8c1a6cbc3accec6b3d2c9bad5ccc1d8cec7dbd1cddfd4d4e2d7dae6dae0e9dde6eddfedf1e2f3f5e3faf8e5fdfac8faf5bff8f0b7f5ebaef2e7a6f0e29dedde94ead98ce7d583e4d17ae0cd71ddc969d9c560d5c258d0be4fcbbb47c6b83fc0b538bab331b4b02aaead24a8ab1ea1a8189aa61393a40e8ca10a859f077e9c06779a0670980769950861920b5a900e538d114c8b154488183d851b36821d2f7f20297c222279251d7527177228136e2a0f6b2b0c672c0b642c0b602d0c5c2d0e582d0f552c11512c134d2b15492a164528174127183e25193a2319362119321e192e1c192b19182716172313","curl":"151d4416214617254818294a182d4c19314f1a35511b38531b3c561c40581c435a1c475d1c4b5f1c4e611c52641b56661b59681a5d6a19616c18656e176870156c72147074127476117877117b79117f7a13837b16877c1a8a7d1f8e7e26917f2d95803498803c9b81449e824ca18354a4845ca78664a9886cac8a73af8c7ab28f82b49189b79490ba9896bd9b9dbf9fa3c2a3aac5a7b0c8abb6cbb0bcceb4c3d1b9c8d4beced7c3d4dac8dadecee0e1d3e5e5d9ebe8dff0ece4f6efeafbf3f0fcf3f0faeeeaf7e9e3f5e4dcf3dfd6f1dacfefd5c8eed0c2eccbbbebc6b5e9c1afe8bda8e6b8a2e5b39ce4ae97e3a991e1a48ce09e87df9982dd947ddc8f79da8a75d98572d7806fd57b6cd37669d17267cf6d66cc6864ca6363c75f62c45a61c15661be5260bb4e60b74a60b44660b04260ac3e60a83a60a43760a033609c3060982c619429618f26608b2360862160811e5f7c1c5f771a5e72185c6d175b6816596315575d145458135153134e4d124a4811464310423e0f3e390e3a340d35","diff":"0823400a26440c2a470d2d4b0f314f113453123756143b5a153e5e1742611945641b48671f4c69244f6b28526d2d556f315871365b743a5e763e617843647a47677d4b6a7f4f6d815370845873865c768860798b647c8d687f906c8292708695748997788c9a7d8f9d81929f8596a28999a58d9ca7929faa96a3ad9aa6b09eaab3a3adb6a7b1b9abb4bcb0b8bfb4bbc2b9bfc5bdc3c8c2c6ccc6cacfcbced2cfd2d6d4d6d9d9dadddddee0e2e2e3e6e5e7ebe9eaeeececf1eeeff4f0f0f5f1f0f5f1eff4efedf2ede9efeae5ece6e1e8e3dce5dfd7e1dbd2ddd7cdd9d3c7d5cfc2d2cbbdcec7b8cac3b3c7bfaec3bba9bfb7a4bcb39fb9b09ab5ac95b2a890aea58caba187a89d82a49a7da196799e93749b8f70988c6b9589679185628e825e8b7f59887b5585785082754c7f72487c6e43796b3f76683b7265376f62336c5f2e685c2b6559276156255d5423595121554e20514b1e4d481d49451b45431a4240183e3d163a3a153637133334122f31102b2e0e272b0c24280a2025091c2207","tarn":"17230e19270e1c2a0f1f2e10213110233510263810283c102b3f0f2e420f30460e34490c394b0c3f4e0e4450104a53124f55145557165a5918605c1a655e1b6b601d70621f7664217b6722816924866b268c6d27926f2998712b9e732da3752fa97731af7933b57b36bb7d39c17f3cc68141cb8448cd884fcf8c57d1915dd29664d49a6bd69f72d8a379daa880dbad87ddb18edfb695e1ba9ce3bfa3e5c4aae7c8b1e9cdb8ebd2bfedd7c6f0dbcdf2e0d4f4e5dbf7eae2f9efe9fbf3effcf6f4fcf7f5fbf5f0f8f2eaf4eee3f0eadcede6d5e9e2cde5ddc6e1d9bfddd6b8d7d2b2d1cfadcbccaac4c9a7bec6a5b7c3a3b1c0a1abbd9fa5b99d9fb69b99b39994b0978ead9588aa9382a7927ca49076a18e709e8c6a9b8a6498895e9587579285518f844a8c834489823d868037837f31807e2c7c7d27797c24757b21727a206e781f6a761e67751d63731c5f711a5c6f19586e18546c16516b144d691249681046660f42650d3e630b3b620937610933600a2f5e0c2a5b0e26580f2254101e4f"};
+const OTHER = {viridis:'440154414487 2a788e22a8847ad151fde725', turbo:'30123b4662d736aaf91ae4b672fe5ec8ef34faba39f66b19ca2a047a0403'};
+const CM_GROUPS = [['cmocean · sequential', ['thermal','haline','solar','ice','gray','oxy','deep','dense','algae','matter','turbid','speed','amp','tempo','rain']],
+  ['cmocean · diverging', ['balance','delta','curl','diff','tarn','topo']], ['cmocean · cyclic', ['phase']], ['Other', ['viridis','turbo']]];
+const LUT = {};
+for (const [k, hex] of Object.entries({...CMO, ...OTHER})){
+  const h = hex.replace(/\s/g, ''), c = []; for (let i = 0; i < h.length; i += 6) c.push([0, 2, 4].map(o => parseInt(h.slice(i + o, i + o + 2), 16)/255));
+  const o = new Float32Array(256*3), r = new Float32Array(256*3);
+  for (let i = 0; i < 256; i++){ const f = i/255*(c.length - 1), a = Math.min(Math.floor(f), c.length - 2), w = f - a; for (let q = 0; q < 3; q++){ o[i*3+q] = c[a][q]*(1 - w) + c[a+1][q]*w; } }
+  for (let i = 0; i < 256; i++) for (let q = 0; q < 3; q++) r[i*3+q] = o[(255 - i)*3+q];
+  LUT[k] = o; LUT[k + '_r'] = r;
+}
+$('cmSel').innerHTML = CM_GROUPS.map(([g, ks]) => `<optgroup label="${g}">` + ks.map(k => `<option value="${k}">${k[0].toUpperCase() + k.slice(1)}</option>`).join('') + '</optgroup>').join('');
+function setCm(name){ S.cm = name; S.cmk = name + ($('cmRev').checked ? '_r' : ''); $('cmSel').value = name; }
+const DIVERGING = /^(u|v|w|ubar|vbar|omega|zeta|sustr|svstr|vort.*|div.*)$/;
+function color(val, out, o, R){
+  if (!isFinite(val)){ out[o] = out[o+1] = out[o+2] = 0.35; return; }
+  const lo = R ? R.lo : S.vmin, hi = R ? R.hi : S.vmax;
+  let f = (val - lo)/(hi - lo || 1); f = f < 0 ? 0 : f > 1 ? 1 : f;
+  const l = LUT[R ? R.cm : S.cmk], i = Math.round(f*255)*3; out[o] = l[i]; out[o+1] = l[i+1]; out[o+2] = l[i+2];
+}
+
+/* ---------- three.js scene ---------- */
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); view.prepend(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(38, 1, 0.1, 5000);
+const controls = new THREE.OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = 0.08;
+scene.add(new THREE.HemisphereLight(0xdff6ff, 0x203038, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(40, 120, 60); scene.add(sun);
+renderer.localClippingEnabled = true;
+const planeA = new THREE.Plane(), planeB = new THREE.Plane(), planeA2 = new THREE.Plane(), planeB2 = new THREE.Plane();
+const matData = new THREE.MeshBasicMaterial({vertexColors:true, side:THREE.DoubleSide, clipIntersection:true});
+const matBath = new THREE.MeshLambertMaterial({vertexColors:true, side:THREE.DoubleSide, clipIntersection:true});
+const matA = new THREE.MeshBasicMaterial({vertexColors:true, side:THREE.DoubleSide}), matB = matA.clone(), matC = new THREE.MeshBasicMaterial({vertexColors:true, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1});
+const matLay = new THREE.MeshBasicMaterial({vertexColors:true, side:THREE.DoubleSide, clipIntersection:true});
+const ro = new ResizeObserver(() => { const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); camera.aspect = w/h; camera.updateProjectionMatrix(); });
+ro.observe(view);
+
+function mkMesh(nv, mat){
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv*3), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nv*3), 3));
+  g.setAttribute('val', new THREE.BufferAttribute(new Float32Array(nv), 1));
+  g.setAttribute('zm', new THREE.BufferAttribute(new Float32Array(nv), 1));
+  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; scene.add(m); return m;
+}
+function setIndex(m, idx, n){ m.geometry.setIndex(new THREE.BufferAttribute(idx.slice(0, n), 1)); for (const k of ['position','color','val','zm']) m.geometry.attributes[k].needsUpdate = true; m.geometry.computeBoundingSphere(); }
+function disposeMesh(m){ if (m){ scene.remove(m); m.geometry.dispose(); } }
+
+let M_bath, M_lay, M_secA, M_secB, M_walls = [], P_pts, L_arr, M_cust, P_cust, L_cust;
+const Y = z => z*S.vs;
+
+/* ---------- Grid ---------- */
+async function buildGrid(ds){
+  if (!ds.has('h')) throw new Error('No bathymetry (h) found. Select the grid file together with the output file.');
+  const [M, L] = ds.info('h').shape, ML = M*L;
+  const all = async n => ds.has(n) && ds.info(n).shape.join() === [M, L].join() ? await ds.readAll(n) : null;
+  const [h, mask0, xr, yr, lo, la, pm0, pn0] = await Promise.all(['h', 'mask_rho', 'x_rho', 'y_rho', 'lon_rho', 'lat_rho', 'pm', 'pn'].map(all));
+  const mask = mask0 || h.map(v => isFinite(v) && v > 0 ? 1 : 0);
+  for (let p = 0; p < ML; p++){ if (!isFinite(h[p])) { h[p] = 0; mask[p] = 0; } if (!isFinite(mask[p])) mask[p] = 0; }
+  let x = xr, y = yr;
+  if (!x || !y || x.every(v => v === 0)){
+    if (lo && la){ const la0 = la[(ML/2)|0], lo0 = lo[(ML/2)|0], c = Math.cos(la0*Math.PI/180); x = lo.map(v => (v - lo0)*111320*c); y = la.map(v => (v - la0)*110570); }
+  }
+  let pm = pm0, pn = pn0;
+  if (!x){ x = new Float32Array(ML); y = new Float32Array(ML); for (let j = 0; j < M; j++) for (let i = 0; i < L; i++){ const p = j*L + i;
+      x[p] = i ? x[p-1] + (pm ? 2/(pm[p] + pm[p-1]) : 1000) : 0; y[p] = j ? y[p-L] + (pn ? 2/(pn[p] + pn[p-L]) : 1000) : 0; } }
+  const d = (a, b) => Math.hypot(x[a] - x[b], y[a] - y[b]) || 1;
+  if (!pm){ pm = new Float32Array(ML); pn = new Float32Array(ML); for (let j = 0; j < M; j++) for (let i = 0; i < L; i++){ const p = j*L + i;
+      pm[p] = 1/d(p, i < L - 1 ? p + 1 : p - 1); pn[p] = 1/d(p, j < M - 1 ? p + L : p - L); } }
+  // vertical
+  const scalar = async n => ds.has(n) ? (await ds.readAll(n))[0] : num(ds.gattr(n));
+  const hc = (await scalar('hc')) ?? 0, ths = (await scalar('theta_s')) ?? 0, thb = (await scalar('theta_b')) ?? 0;
+  let vtr = await scalar('Vtransform'); if (vtr === undefined) vtr = /OLD/i.test(str(ds.gattr('VertCoordType'))) ? 1 : 2;
+  // number of rho levels N: taken from the 4D fields themselves (rho-level fields have N levels, w-level fields N+1),
+  // so a missing or mislabelled Cs_r cannot shift it; Cs_r/sc_r are used only when their length matches
+  const lev = {}; for (const n of ds.names()){ const s = ds.info(n).shape; if (s.length === 4 && (s[2] === M || s[2] === M - 1) && (s[3] === L || s[3] === L - 1)) lev[s[1]] = (lev[s[1]] || 0) + 1; }
+  const ks = Object.keys(lev).map(Number).sort((a, b) => a - b);
+  const vlen = async n => ds.has(n) ? ds.info(n).shape[0] : ((g => g && g.length ? g.length : 0)(ds.gattr(n)));
+  let N = 0, best = -1;
+  { const cr = await vlen('Cs_r'), cw = await vlen('Cs_w'), sr = await vlen('sc_r');
+    for (const n of ks){ // n is N if most 4D fields have n (rho) or n+1 (w) levels; Cs_r/Cs_w/sc_r lengths only break ties
+      const sc = lev[n] + (lev[n + 1] || 0) + 0.3*(cr === n) + 0.3*(cw === n + 1) + 0.3*(sr === n) + 0.1*!!lev[n + 1];
+      if (sc > best){ best = sc; N = n; } } }
+  if (!N) N = (await vlen('Cs_r')) || (await vlen('sc_r')) || 0;
+  const getv = async n => { if (ds.has(n)) return Array.from(await ds.readAll(n)); const g = ds.gattr(n); return g && g.length ? Array.from(g, Number) : null; };
+  const st = stretch(N, ths, thb, false), mid = a => a && a.length === N + 1 ? a.slice(0, N).map((v, k) => 0.5*(v + a[k + 1])) : null;
+  const pick = async (rn, wn, dflt) => { const r = await getv(rn); if (r && r.length === N) return r; if (ths || thb) return dflt; const w = await getv(wn); return mid(w) || (r && r.length === N + 1 ? mid(r) : null) || dflt; };
+  const R = {sc:await pick('sc_r', 'sc_w', st.sc), cs:await pick('Cs_r', 'Cs_w', st.cs)};
+  if (R.sc.length !== N) R.sc = st.sc;
+  if (R.cs.length !== N) R.cs = st.cs;
+  let hmax = 0; for (let p = 0; p < ML; p++) if (mask[p] > 0.5) hmax = Math.max(hmax, h[p]);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (let p = 0; p < ML; p++){ x0 = Math.min(x0, x[p]); x1 = Math.max(x1, x[p]); y0 = Math.min(y0, y[p]); y1 = Math.max(y1, y[p]); }
+  const ext = Math.max(x1 - x0, y1 - y0) || 1, sc = 100/ext, SX = new Float32Array(ML), SZ = new Float32Array(ML);
+  for (let p = 0; p < ML; p++){ SX[p] = (x[p] - (x0 + x1)/2)*sc; SZ[p] = -(y[p] - (y0 + y1)/2)*sc; }
+  const ang = new Float32Array(ML); for (let j = 0; j < M; j++) for (let i = 0; i < L; i++){ const p = j*L + i, a = i < L - 1 ? p : p - 1; ang[p] = Math.atan2(y[a+1] - y[a], x[a+1] - x[a]); }
+  const wet = []; for (let p = 0; p < ML; p++) if (mask[p] > 0.5) wet.push(p);
+  const stride = Math.max(1, Math.ceil(Math.max(L, M)/260));
+  const nodes = (n) => { const a = []; for (let i = 0; i < n; i += stride) a.push(i); if (a[a.length - 1] !== n - 1) a.push(n - 1); return a; };
+  return {M, L, N, h, mask, x, y, ang, lon:lo, lat:la, pm, pn, hc, vtr, R, hmax: hmax || 1, sc, SX, SZ, ext, wet, I:nodes(L), J:nodes(M)};
+}
+
+/* ---------- Frames on the rho grid ---------- */
+const inflight = new Map();
+function frameRho(name, t, keepLand){ // shares a download already in progress instead of starting a second one
+  const key = name + '|' + t + (keepLand ? '|L' : ''); if (S.cache.has(key)){ const v = S.cache.get(key); S.cache.delete(key); S.cache.set(key, v); return Promise.resolve(v); }
+  if (inflight.has(key)) return inflight.get(key);
+  const p = frameRhoLoad(name, t, keepLand, key).finally(() => inflight.delete(key)); inflight.set(key, p); return p;
+}
+async function frameRhoLoad(name, t, keepLand, key){
+  const G = S.G, ds = S.ds, sh = ds.info(name).shape, nd = sh.length, [Mi, Li] = sh.slice(-2), nk = nd === 4 ? sh[1] : 1;
+  const raw = await ds.readRec(name, t), ML = G.M*G.L; let out = new Float32Array(nk*ML);
+  for (let k = 0; k < nk; k++) for (let j = 0; j < G.M; j++) for (let i = 0; i < G.L; i++){
+    const jj = Math.min(j, Mi - 1), ii = Math.min(i, Li - 1), b = k*Mi*Li;
+    let v;
+    if (Li === G.L - 1 && Mi === G.M){ v = i === 0 ? raw[b + j*Li] : i === G.L - 1 ? raw[b + j*Li + Li - 1] : 0.5*(raw[b + j*Li + i - 1] + raw[b + j*Li + i]); }
+    else if (Mi === G.M - 1 && Li === G.L){ v = j === 0 ? raw[b + i] : j === G.M - 1 ? raw[b + (Mi - 1)*Li + i] : 0.5*(raw[b + (j - 1)*Li + i] + raw[b + j*Li + i]); }
+    else if (Mi === G.M - 1 && Li === G.L - 1){ const a = Math.min(Math.max(j - 1, 0), Mi - 1), c = Math.min(Math.max(i - 1, 0), Li - 1), a2 = Math.min(j, Mi - 1), c2 = Math.min(i, Li - 1); v = 0.25*(raw[b + a*Li + c] + raw[b + a*Li + c2] + raw[b + a2*Li + c] + raw[b + a2*Li + c2]); }
+    else v = raw[b + jj*Li + ii];
+    out[k*ML + j*G.L + i] = v;
+  }
+  let lv = nk;
+  if (nk === G.N + 1){ const o = new Float32Array(G.N*ML); for (let k = 0; k < G.N; k++) for (let p = 0; p < ML; p++) o[k*ML + p] = 0.5*(out[k*ML + p] + out[(k + 1)*ML + p]); out = o; lv = G.N; }
+  if (!keepLand) for (let k = 0; k < lv; k++) for (let p = 0; p < ML; p++) if (G.mask[p] < 0.5) out[k*ML + p] = NaN;
+  const r = {a:out, nk:lv};
+  S.cache.set(key, r); while (S.cache.size > 40) S.cache.delete(S.cache.keys().next().value);
+  return r;
+}
+async function zr(t){
+  const key = 'zr|' + t; if (S.cache.has(key)) return S.cache.get(key);
+  const G = S.G, ze = S.ds.has('zeta') ? Float32Array.from((await frameRho('zeta', t)).a, v => isFinite(v) ? v : 0) : null;
+  const z = zLevels(G, ze, G.R.sc, G.R.cs), r = {z, ze: ze || new Float32Array(G.M*G.L)};
+  S.cache.set(key, r); return r;
+}
+function layerOf(a, nk, Z){ // returns 2D value + z (m) for the active layer
+  const G = S.G, ML = G.M*G.L, v = new Float32Array(ML), z = new Float32Array(ML), mode = $('layMode').value, lev = +$('laySl').value;
+  for (let p = 0; p < ML; p++){
+    if (nk === 1){ v[p] = a[p]; z[p] = Z.ze[p]; continue; }
+    if (mode !== 'z'){ const k = Math.min(lev, nk - 1); v[p] = a[k*ML + p]; z[p] = Z.z[k*ML + p]; continue; }
+    const zc = -lev; z[p] = zc;
+    if (G.mask[p] < 0.5 || zc < -G.h[p] || zc > Z.ze[p]){ v[p] = NaN; continue; }
+    if (zc >= Z.z[(nk - 1)*ML + p]){ v[p] = a[(nk - 1)*ML + p]; continue; }
+    if (zc <= Z.z[p]){ v[p] = a[p]; continue; }
+    let k = 0; while (k < nk - 2 && Z.z[(k + 1)*ML + p] < zc) k++;
+    const z0 = Z.z[k*ML + p], z1 = Z.z[(k + 1)*ML + p], w = (zc - z0)/(z1 - z0 || 1);
+    v[p] = a[k*ML + p]*(1 - w) + a[(k + 1)*ML + p]*w;
+  }
+  return {v, z};
+}
+
+/* ---------- Mesh builders ---------- */
+function buildBath(){
+  const G = S.G, I = G.I, J = G.J, nI = I.length, nJ = J.length;
+  disposeMesh(M_bath); M_bath = mkMesh(nI*nJ, matBath);
+  const pos = M_bath.geometry.attributes.position.array, col = M_bath.geometry.attributes.color.array, idx = new Uint32Array((nI - 1)*(nJ - 1)*6);
+  const land = Math.max(8, G.hmax*0.04), topo = $('topoOn').checked && G.topo ? G.topo : null, tl = LUT.topo, emax = G.topoMax || 1;
+  for (let b = 0; b < nJ; b++) for (let a = 0; a < nI; a++){
+    const p = J[b]*G.L + I[a], q = b*nI + a, wet = G.mask[p] > 0.5, e = topo ? topo[p] : NaN;
+    pos[q*3] = G.SX[p]; pos[q*3+2] = G.SZ[p]; pos[q*3+1] = Y(wet ? -G.h[p] : (isFinite(e) ? Math.max(e, 0)*S.landK + land*0.25 : land));
+    const f = Math.min(1, G.h[p]/G.hmax);
+    if (wet){ col[q*3] = 0.78 - 0.5*f; col[q*3+1] = 0.72 - 0.42*f; col[q*3+2] = 0.6 - 0.3*f; }
+    else if (isFinite(e)){ const i = (128 + Math.round(Math.min(1, Math.max(0, e)/emax)*127))*3; col[q*3] = tl[i]; col[q*3+1] = tl[i+1]; col[q*3+2] = tl[i+2]; }
+    else { col[q*3] = 0.47; col[q*3+1] = 0.5; col[q*3+2] = 0.43; }
+  }
+  let n = 0;
+  for (let b = 0; b < nJ - 1; b++) for (let a = 0; a < nI - 1; a++){ const q = b*nI + a; idx[n++] = q; idx[n++] = q + nI; idx[n++] = q + 1; idx[n++] = q + 1; idx[n++] = q + nI; idx[n++] = q + nI + 1; }
+  setIndex(M_bath, idx, n); M_bath.geometry.computeVertexNormals(); M_bath.visible = $('bathOn').checked;
+}
+function buildLayer(F){
+  const G = S.G, I = G.I, J = G.J, nI = I.length, nJ = J.length;
+  if (!M_lay) M_lay = mkMesh(nI*nJ, matLay);
+  const g = M_lay.geometry, pos = g.attributes.position.array, col = g.attributes.color.array, val = g.attributes.val.array, zm = g.attributes.zm.array;
+  for (let b = 0; b < nJ; b++) for (let a = 0; a < nI; a++){
+    const p = J[b]*G.L + I[a], q = b*nI + a;
+    pos[q*3] = G.SX[p]; pos[q*3+2] = G.SZ[p]; pos[q*3+1] = Y(F.z[p]) + 0.02; val[q] = F.v[p]; zm[q] = F.z[p]; color(F.v[p], col, q*3);
+  }
+  const idx = new Uint32Array((nI - 1)*(nJ - 1)*6); let n = 0;
+  for (let b = 0; b < nJ - 1; b++) for (let a = 0; a < nI - 1; a++){
+    const q = b*nI + a; if (!(isFinite(val[q]) && isFinite(val[q+1]) && isFinite(val[q+nI]) && isFinite(val[q+nI+1]))) continue;
+    idx[n++] = q; idx[n++] = q + nI; idx[n++] = q + 1; idx[n++] = q + 1; idx[n++] = q + nI; idx[n++] = q + nI + 1;
+  }
+  setIndex(M_lay, idx, n);
+}
+function buildSection(mesh, along, fix, a, nk, Z, mat){
+  const G = S.G, ML = G.M*G.L, nodes = along === 'x' ? G.I : G.J, nn = nodes.length, rows = nk + 2;
+  if (!mesh) mesh = mkMesh(nn*rows, mat || matData);
+  const g = mesh.geometry, pos = g.attributes.position.array, col = g.attributes.color.array, val = g.attributes.val.array, zm = g.attributes.zm.array, ok = [];
+  const DR = depthRange(), zs = new Array(rows), vs = new Array(rows);
+  for (let c = 0; c < nn; c++){
+    const p = along === 'x' ? fix*G.L + nodes[c] : nodes[c]*G.L + fix;
+    for (let r = 0; r < rows; r++){ const k = Math.min(nk - 1, Math.max(0, r - 1)); zs[r] = r === 0 ? -G.h[p] : r === rows - 1 ? Z.ze[p] : Z.z[k*ML + p]; vs[r] = a[k*ML + p]; }
+    ok.push(G.mask[p] > 0.5 && clipColumn(zs, vs, DR));
+    for (let r = 0; r < rows; r++){ const q = r*nn + c; pos[q*3] = G.SX[p]; pos[q*3+2] = G.SZ[p]; pos[q*3+1] = Y(zs[r]); val[q] = vs[r]; zm[q] = zs[r]; color(vs[r], col, q*3); }
+  }
+  const idx = new Uint32Array((nn - 1)*(rows - 1)*6); let n = 0;
+  for (let c = 0; c < nn - 1; c++){ if (!ok[c] || !ok[c+1]) continue;
+    for (let r = 0; r < rows - 1; r++){ const q = r*nn + c; idx[n++] = q; idx[n++] = q + 1; idx[n++] = q + nn; idx[n++] = q + 1; idx[n++] = q + nn + 1; idx[n++] = q + nn; } }
+  setIndex(mesh, idx, n); return mesh;
+}
+
+/* ---------- Cutaway: remove the block corner in front of the sections ---------- */
+function setPlane(pl, pl2, p0, p1, probe, probeHigh){ // vertical plane through grid points p0-p1; pl keeps the higher-index side, pl2 the lower
+  const G = S.G, a = new THREE.Vector3(G.SX[p0], 0, G.SZ[p0]), b = new THREE.Vector3(G.SX[p1], 0, G.SZ[p1]), d = b.clone().sub(a);
+  const n = new THREE.Vector3(-d.z, 0, d.x).normalize(); pl.setFromNormalAndCoplanarPoint(n, a);
+  const dist = pl.distanceToPoint(new THREE.Vector3(G.SX[probe], 0, G.SZ[probe]));
+  if ((probeHigh && dist < 0) || (!probeHigh && dist > 0)) pl.negate();
+  pl2.copy(pl).negate();
+}
+function updateClip(is3){
+  const G = S.G, A = +$('secA').value, B = +$('secB').value, onA = is3 && $('secAOn').checked, onB = is3 && $('secBOn').checked, cut = $('cutOn').checked && !S.drawing;
+  setPlane(planeA, planeA2, A*G.L, A*G.L + G.L - 1, (A < G.M - 1 ? A + 1 : A - 1)*G.L, A < G.M - 1);
+  setPlane(planeB, planeB2, B, (G.M - 1)*G.L + B, B < G.L - 1 ? B + 1 : B - 1, B < G.L - 1);
+  const keep = cut ? [onA && planeA, onB && planeB].filter(Boolean) : [];
+  for (const m of [matData, matLay, matBath, P_pts && P_pts.material, L_arr && L_arr.material]) if (m){ m.clippingPlanes = keep; m.needsUpdate = true; }
+  matA.clippingPlanes = cut && onB ? [planeB2] : []; matB.clippingPlanes = cut && onA ? [planeA2] : [];
+  matA.needsUpdate = matB.needsUpdate = true;
+}
+
+/* ---------- Flow: arrows and particles ---------- */
+const NP = 1800, pf = new Float32Array(NP*2), page = new Float32Array(NP);
+function bil(A, fi, fj){
+  const G = S.G, i = Math.floor(fi), j = Math.floor(fj); if (i < 0 || j < 0 || i >= G.L - 1 || j >= G.M - 1) return NaN;
+  const a = fi - i, b = fj - j, p = j*G.L + i;
+  return A[p]*(1 - a)*(1 - b) + A[p+1]*a*(1 - b) + A[p+G.L]*(1 - a)*b + A[p+G.L+1]*a*b;
+}
+function spawn(n){ const w = S.G.wet, p = w[(Math.random()*w.length)|0]; pf[n*2] = p % S.G.L + Math.random() - 0.5; pf[n*2+1] = Math.floor(p/S.G.L) + Math.random() - 0.5; page[n] = Math.random()*240; }
+function initFlow(){
+  if (P_pts){ scene.remove(P_pts); P_pts.geometry.dispose(); }
+  if (L_arr){ scene.remove(L_arr); L_arr.geometry.dispose(); }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NP*3), 3));
+  P_pts = new THREE.Points(pg, new THREE.PointsMaterial({color:0xf4fffd, size:0.55, transparent:true, opacity:0.9, depthWrite:false, clipIntersection:true})); P_pts.frustumCulled = false; scene.add(P_pts);
+  const ag = new THREE.BufferGeometry(); ag.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3000*6*3), 3));
+  L_arr = new THREE.LineSegments(ag, new THREE.LineBasicMaterial({color:0xffffff, transparent:true, opacity:0.85, clipIntersection:true})); L_arr.frustumCulled = false; scene.add(L_arr);
+  for (let n = 0; n < NP; n++) spawn(n);
+}
+function stepParticles(){
+  const F = S.flow, G = S.G; if (!F || !$('partOn').checked || $('layMode').value === 'off'){ P_pts.visible = false; return; }
+  P_pts.visible = true; const pos = P_pts.geometry.attributes.position.array, dt = 7243*(+$('psp').value)/20; // ×1 = 7243 s of model flow per animation frame
+  for (let n = 0; n < NP; n++){
+    let fi = pf[n*2], fj = pf[n*2+1];
+    const u = bil(F.u, fi, fj), v = bil(F.v, fi, fj);
+    if (!isFinite(u) || !isFinite(v) || bil(G.mask, fi, fj) < 0.99 || (page[n] -= 1) < 0){ spawn(n); fi = pf[n*2]; fj = pf[n*2+1]; }
+    else { fi += u*bil(G.pm, fi, fj)*dt; fj += v*bil(G.pn, fi, fj)*dt; pf[n*2] = fi; pf[n*2+1] = fj; }
+    const y = bil(F.z, fi, fj);
+    const px = bil(G.SX, fi, fj), pz = bil(G.SZ, fi, fj), ok = isFinite(px) && isFinite(pz) && isFinite(y);
+    pos[n*3] = ok ? px : 0; pos[n*3+2] = ok ? pz : 0; pos[n*3+1] = ok ? Y(y) + 0.12 : -9999;
+  }
+  P_pts.geometry.attributes.position.needsUpdate = true;
+}
+function buildArrows(){
+  const F = S.flow, G = S.G; if (!F || !$('arrOn').checked || $('layMode').value === 'off'){ L_arr.visible = false; return; }
+  L_arr.visible = true; const pos = L_arr.geometry.attributes.position.array, st = Math.max(2, Math.ceil(Math.max(G.L, G.M)/32));
+  let vmax = 1e-6; for (let p = 0; p < G.M*G.L; p++){ const s = Math.hypot(F.u[p], F.v[p]); if (s > vmax) vmax = s; }
+  let n = 0;
+  for (let j = Math.floor(st/2); j < G.M - 1; j += st) for (let i = Math.floor(st/2); i < G.L - 1; i += st){
+    const p = j*G.L + i, u = F.u[p], v = F.v[p]; if (G.mask[p] < 0.5 || !isFinite(u) || !isFinite(v) || n > 2990*6) continue;
+    let ex = G.SX[p+1] - G.SX[p], ez = G.SZ[p+1] - G.SZ[p], nx = G.SX[p+G.L] - G.SX[p], nz = G.SZ[p+G.L] - G.SZ[p];
+    const le = Math.hypot(ex, ez) || 1, ln = Math.hypot(nx, nz) || 1, cell = (le + ln)/2*st*0.9;
+    const dx = (u*ex/le + v*nx/ln)/vmax*cell, dz = (u*ez/le + v*nz/ln)/vmax*cell, y = Y(F.z[p]) + 0.15, x0 = G.SX[p], z0 = G.SZ[p], x1 = x0 + dx, z1 = z0 + dz;
+    const hx = -dx*0.3, hz = -dz*0.3, seg = [x0,y,z0, x1,y,z1, x1,y,z1, x1 + hx - hz*0.6, y, z1 + hz + hx*0.6, x1,y,z1, x1 + hx + hz*0.6, y, z1 + hz - hx*0.6];
+    pos.set(seg, n*3); n += 6;
+  }
+  L_arr.geometry.setDrawRange(0, n); L_arr.geometry.attributes.position.needsUpdate = true;
+}
+
+/* ---------- Rendering a frame ---------- */
+function busy(msg){ const b = $('busy'); b.textContent = msg || ''; b.style.display = msg ? 'block' : 'none'; }
+const fmt = v => !isFinite(v) ? '—' : Math.abs(v) >= 1000 || (Math.abs(v) < 0.01 && v !== 0) ? v.toExponential(2) : (+v.toPrecision(4)).toString();
+function robust(a){
+  const s = []; const step = Math.max(1, Math.floor(a.length/60000)); for (let i = 0; i < a.length; i += step) if (isFinite(a[i])) s.push(a[i]);
+  if (!s.length) return [0, 1]; s.sort((x, y) => x - y); let lo = s[Math.floor(s.length*0.02)], hi = s[Math.floor(s.length*0.98)];
+  if (DIVERGING.test(S.v)){ const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1; return [-m, m]; }
+  if (hi === lo){ hi = lo + 1; } return [lo, hi];
+}
+function drawBar(){
+  const c = $('cbCanvas'), x = c.getContext('2d'), l = LUT[S.cmk];
+  for (let i = 0; i < 256; i++){ x.fillStyle = `rgb(${l[i*3]*255|0},${l[i*3+1]*255|0},${l[i*3+2]*255|0})`; x.fillRect(i, 0, 1, 14); }
+  $('cbMin').textContent = fmt(S.vmin); $('cbMax').textContent = fmt(S.vmax); $('cbMid').textContent = fmt((S.vmin + S.vmax)/2);
+  const ln = str(S.ds.attr(S.v, 'long_name')) || S.v, un = str(S.ds.attr(S.v, 'units'));
+  $('cbName').textContent = ln + (un ? ' (' + un + ')' : '');
+}
+function needUV(){ // currents are downloaded only when something on screen uses them
+  return $('partOn').checked || $('arrOn').checked || (S.cpts && S.cpts.length > 1 && $('custOn').checked && ($('custField').value !== 'var' || $('custArr').checked));
+}
+let rq = null, rqAgain = false, rqRecalc = false;
+function render(recalc){ // coalesces bursts (e.g. dragging the time slider): only the latest state is drawn, and every caller waits for it
+  rqRecalc = rqRecalc || !!recalc; if (rq){ rqAgain = true; return rq; }
+  rq = (async () => { do { rqAgain = false; const rc = rqRecalc; rqRecalc = false; await renderNow(rc); } while (rqAgain); rq = null; })();
+  return rq;
+}
+async function renderNow(recalc){
+  if (!S.G) return; const my = ++S.token, t = S.t, G = S.G;
+  busy('Reading step ' + t + '…');
+  try {
+    const F = await frameRho(S.v, t), Z = await zr(t);
+    let U = null, V = null;
+    if (S.hasUV && needUV()){ [U, V] = await Promise.all([frameRho(S.uName, t), frameRho(S.vName, t)]); }
+    const needW = S.cpts.length > 1 && $('custArr').checked && S.hasW;
+    const W = needW ? await frameRho('w', t) : null;
+    S.lastU = U && U.nk > 1 ? U : null; S.lastV = V && V.nk > 1 ? V : null; S.lastW = W;
+    if (my !== S.token) return;
+    if (recalc || !$('lockR').checked){ [S.vmin, S.vmax] = robust(F.a); $('vmin').value = fmt(S.vmin); $('vmax').value = fmt(S.vmax); }
+    drawBar();
+    const L2 = layerOf(F.a, F.nk, Z);
+    if ($('layMode').value !== 'off'){ buildLayer(L2); M_lay.visible = true; } else if (M_lay) M_lay.visible = false;
+    if (U){ const a = layerOf(U.a, U.nk, Z), b = layerOf(V.a, V.nk, Z); S.flow = {u:a.v, v:b.v, z:L2.z}; } else S.flow = null;
+    buildArrows();
+    await updateWind(t, my);
+    const is3 = F.nk > 1;
+    M_secA = buildSection(M_secA, 'x', +$('secA').value, F.a, F.nk, Z, matA); M_secA.visible = is3 && $('secAOn').checked;
+    M_secB = buildSection(M_secB, 'y', +$('secB').value, F.a, F.nk, Z, matB); M_secB.visible = is3 && $('secBOn').checked;
+    updateClip(is3);
+    S.lastF = F; S.lastZ = Z; if (recalc) S.pRelock = true; buildCustom(F, Z);
+    const wv = [['x', 0], ['x', G.M - 1], ['y', 0], ['y', G.L - 1]];
+    wv.forEach((w, n) => { if ($('wallsOn').checked && is3){ M_walls[n] = buildSection(M_walls[n], w[0], w[1], F.a, F.nk, Z); M_walls[n].visible = true; } else if (M_walls[n]) M_walls[n].visible = false; });
+    $('clock').textContent = timeLabel(t);
+    $('tLab').textContent = (t + 1) + ' / ' + S.nt;
+  } catch(e){ console.error(e); $('ferr').textContent = 'Could not draw this step: ' + e.message; }
+  if (my === S.token) busy('');
+}
+function timeLabel(t){
+  if (!S.times) return 'Step ' + (t + 1);
+  const v = S.times[t], u = str(S.ds.attr(S.tName, 'units')).toLowerCase(), m = u.match(/(second|minute|hour|day)s?\s+since\s+(\d{1,4}-\d{1,2}-\d{1,2})[ t]?(\d{1,2}:\d{2}(:\d{2})?)?/);
+  const mul = {second:1, minute:60, hour:3600, day:86400};
+  if (m){ const o = Date.parse(m[2].replace(/^(\d{1,4})-(\d{1,2})-(\d{1,2})$/, (_, y, a, b) => y.padStart(4, '0') + '-' + a.padStart(2, '0') + '-' + b.padStart(2, '0')) + 'T' + (m[3] || '00:00') + 'Z');
+    if (isFinite(o)){ const d = new Date(o + v*mul[m[1]]*1000); return d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; } }
+  const sec = /day/.test(u) ? v*86400 : /hour/.test(u) ? v*3600 : v;
+  return 'Day ' + (sec/86400).toFixed(sec/86400 < 10 ? 2 : 1);
+}
+
+/* ---------- Loading a dataset ---------- */
+async function useDataset(ds){
+  busy('Reading grid…'); $('ferr').textContent = '';
+  const G = await buildGrid(ds); S.ds = ds; S.G = G; S.cache.clear();
+  disposeMesh(M_lay); disposeMesh(M_secA); disposeMesh(M_secB); M_walls.forEach(disposeMesh); M_lay = M_secA = M_secB = null; M_walls = [];
+  disposeMesh(M_cust); M_cust = null; S.cpts = []; S.path = null; setDrawing(false, true);
+  S.tName = ['ocean_time','time','scrum_time','time_counter'].find(n => ds.has(n) && ds.info(n).shape.length === 1);
+  S.times = S.tName ? await ds.readAll(S.tName) : null;
+  const okShape = s => { const [a, b] = s.slice(-2); return (a === G.M || a === G.M - 1) && (b === G.L || b === G.L - 1); };
+  S.vars = ds.names().filter(n => { const s = ds.info(n).shape; return (s.length === 4 && (s[1] === G.N || s[1] === G.N + 1) && okShape(s)) || (s.length === 3 && okShape(s) && (!S.times || s[0] === S.times.length)); });
+  if (!S.vars.length) throw new Error('No time-varying fields on the CROCO grid were found.');
+  S.nt = ds.info(S.vars[0]).shape[0]; if (S.times && S.times.length < S.nt) S.nt = S.times.length;
+  const pref = ['temp','salt','u','v','w','rho','zeta'];
+  S.vars.sort((a, b) => ((pref.indexOf(a) + 1) || 99) - ((pref.indexOf(b) + 1) || 99) || a.localeCompare(b));
+  $('varSel').innerHTML = S.vars.map(n => { const ln = str(ds.attr(n, 'long_name')); const e = s => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); return `<option value="${e(n)}">${e(n)}${ln ? ' — ' + e(ln) : ''}</option>`; }).join('');
+  const has3 = n => ds.has(n) && ds.info(n).shape.length === 4;
+  S.hasW = has3('w');
+  if (has3('u') && has3('v')){ S.hasUV = true; S.uName = 'u'; S.vName = 'v'; } else if (ds.has('ubar') && ds.has('vbar')){ S.hasUV = true; S.uName = 'ubar'; S.vName = 'vbar'; } else S.hasUV = false;
+  // controls
+  $('tSl').max = S.nt - 1; S.t = 0; $('tSl').value = 0;
+  $('exFrom').max = $('exTo').max = S.nt; $('exFrom').value = 1; $('exTo').value = S.nt; $('exRangeLab').textContent = S.nt + ' available';
+  $('secA').max = G.M - 1; $('secB').max = G.L - 1;
+  $('secA').value = 0; $('secB').value = 0; $('secALab').textContent = '0'; $('secBLab').textContent = '0';
+  $('secAOn').checked = false; $('secBOn').checked = false;
+  S.autoEx = Math.max(1, Math.round(22/(G.hmax*G.sc)));
+  $('exSl').value = 50; setExag();
+  $('layMode').value = 'z'; setLayerUI(true);
+  selectVar(S.vars[0]);
+  S.landK = 1; $('topoOn').checked = false; $('topoLab').textContent = '—'; initWind(); windSetup();
+  initFlow(); buildBath();
+  const sz = (G.ext/1000).toFixed(G.ext < 1e4 ? 1 : 0);
+  $('vtitle').textContent = ds.label || 'CROCO output';
+  $('vsub').textContent = `${G.L}×${G.M}×${G.N} grid · ${S.nt} time steps · ${sz} km across · max depth ${Math.round(G.hmax)} m`;
+  { // explain every time-dependent array that is not offered in the variable list
+    const why = [], nt = S.times ? S.times.length : S.nt, gridOk = (a, b) => (a === G.M || a === G.M - 1) && (b === G.L || b === G.L - 1);
+    for (const src of ds.srcs) for (const [n, r] of (src.skipped || [])) if (r) why.push([n, r]);
+    for (const n of ds.names()){
+      if (S.vars.includes(n) || why.some(w => w[0] === n)) continue;
+      const sh = ds.info(n).shape; if (sh.length < 3) continue;
+      const [a, b] = sh.slice(-2);
+      if (sh.length > 4) why.push([n, `${sh.length} dimensions (expected 3 or 4)`]);
+      else if (!gridOk(a, b)) why.push([n, `horizontal size ${a}×${b} does not match the grid ${G.M}×${G.L}`]);
+      else if (sh.length === 4) why.push([n, `${sh[1]} levels (the grid has N = ${G.N}; expected ${G.N} or ${G.N + 1})`]);
+      else if (WIND_PAIRS.some(p => p[0] === n || p[1] === n)) why.push([n, `has its own time axis (${sh[0]} records); shown with the Wind layer`]);
+      else why.push([n, `first dimension ${sh[0]} does not match the ${nt} time steps of ${S.tName || 'the output'}`]);
+    }
+    const box = $('skipBox'), list = $('skipList'); list.textContent = '';
+    for (const [n, r] of why){ const li = document.createElement('li'); li.textContent = n + ': ' + r; list.append(li); }
+    $('skipSum').textContent = why.length + ' variable' + (why.length === 1 ? '' : 's') + ' not shown — why';
+    box.hidden = !why.length;
+  }
+  $('finfo').textContent = (ds.label ? 'Showing built-in sample data. ' : '') + `${S.vars.length} fields: ${S.vars.slice(0, 8).join(', ')}${S.vars.length > 8 ? '…' : ''}. N = ${G.N} levels, Vtransform ${G.vtr}, hc ${fmt(G.hc)} m.`;
+  setView('3d');
+  await render(true);
+}
+async function openFiles(files){
+  if (!files.length) return; stop(); $('ferr').textContent = '';
+  try {
+    const srcs = [];
+    for (const f of files){
+      if (f.zarr){ srcs.push(f.zarr); continue; }
+      const head = new Uint8Array(await f.slice(0, 8).arrayBuffer());
+      busy('Opening ' + f.name + '…');
+      if (head[0] === 67 && head[1] === 68 && head[2] === 70) srcs.push(await NC3.open(f));
+      else if (head[1] === 72 && head[2] === 68 && head[3] === 70){ busy('Loading the NetCDF-4 reader (about 6 MB, once)…'); srcs.push(await H5.open(f)); }
+      else throw new Error(f.name + ' is not a NetCDF file.');
+    }
+    srcs.sort((a, b) => (b.has('h') ? 1 : 0) - (a.has('h') ? 1 : 0));
+    const out = srcs.find(s => s.names().some(n => s.info(n).shape.length === 4)) || srcs[0];
+    const ds = new DS([out, ...srcs.filter(s => s !== out)], null);
+    ds.label = null; await useDataset(ds);
+    $('vtitle').textContent = files.length === 1 ? files[0].name : files.map(f => f.name).join(' + ');
+    $('shareBtn').hidden = !files.every(f => f.url);
+    return true;
+  } catch(e){ console.error(e); $('ferr').textContent = e.message; busy(''); return false; }
+}
+
+/* ---------- Remote files over HTTP (byte-range reads when the server supports them) ---------- */
+async function readWithProgress(r, name){
+  const total = +r.headers.get('Content-Length') || 0, rd = r.body && r.body.getReader();
+  if (!rd) return new Blob([await r.arrayBuffer()]);
+  const parts = []; let got = 0, last = 0;
+  for (;;){ const {done, value} = await rd.read(); if (done) break; parts.push(value); got += value.length;
+    if (performance.now() - last > 150){ last = performance.now(); busy('Downloading ' + name + ': ' + (got/1048576).toFixed(1) + (total ? ' of ' + (total/1048576).toFixed(1) : '') + ' MB'); } }
+  return new Blob(parts);
+}
+class RemoteFile {
+  constructor(url){ this.url = url; this.name = decodeURIComponent(new URL(url).pathname.split('/').pop() || url); }
+  async init(){
+    const r = await fetch(this.url, {headers:{Range:'bytes=0-7'}});
+    if (!r.ok) throw new Error(this.name + ': the server answered HTTP ' + r.status + '.');
+    if (r.status === 206){
+      this.head = await r.arrayBuffer(); const m = (r.headers.get('Content-Range') || '').match(/\/(\d+)/); this.size = m ? +m[1] : NaN;
+      if (!isFinite(this.size)){ try { const h = await fetch(this.url, {method:'HEAD'}); this.size = +h.headers.get('Content-Length'); } catch(e){} }
+      if (!isFinite(this.size) || !this.size) this.size = Number.MAX_SAFE_INTEGER;
+      this.ranged = true;
+    } else { this.blob = await readWithProgress(r, this.name); this.size = this.blob.size; this.note = 'whole file downloaded (server does not support byte ranges)'; }
+    return this;
+  }
+  slice(a, b){
+    if (this.blob) return this.blob.slice(a, b);
+    if (this.head && a === 0 && b <= this.head.byteLength){ const h = this.head; return {arrayBuffer: async () => h.slice(0, b)}; }
+    const url = this.url, size = this.size;
+    return {arrayBuffer: async () => {
+      const r = await fetch(url, {headers:{Range:'bytes=' + a + '-' + (Math.min(b, size) - 1)}});
+      if (r.status === 206) return r.arrayBuffer();
+      if (r.status === 200) return (await r.arrayBuffer()).slice(a, b);
+      throw new Error(this.name + ': HTTP ' + r.status);
+    }};
+  }
+  async arrayBuffer(){ if (!this.blob){ this.blob = await readWithProgress(await fetch(this.url), this.name); this.size = this.blob.size; } return this.blob.arrayBuffer(); }
+}
+async function openURLs(list){
+  list = list.flatMap(u => u.split(/[\s,]+/)).filter(Boolean); if (!list.length) return false;
+  stop(); $('ferr').textContent = '';
+  let remotes;
+  try {
+    remotes = [];
+    for (const u of list){
+      const abs = new URL(u, location.href).href; busy('Connecting to ' + abs + '…');
+      if (/\.zarr\/?$/i.test(new URL(abs).pathname)){ const base = abs.replace(/\/?$/, '/'), name = decodeURIComponent(new URL(base).pathname.split('/').filter(Boolean).pop());
+        remotes.push({name, url:abs, zarr:await ZarrSrc.open(new ZarrStore(base), name)}); }
+      else remotes.push(await new RemoteFile(abs).init());
+    }
+  } catch(e){
+    console.error(e); busy('');
+    $('ferr').textContent = (e instanceof TypeError ? 'Could not reach ' + list.join(', ') + '. Opening by URL works when this page is served from the same web server as the data (or one that allows CORS); it does not work from a page opened as a local file or from the copy published inside Claude.' : e.message);
+    return false;
+  }
+  $('urlIn').value = list.join(', ');
+  const ok = await openFiles(remotes);
+  if (ok){
+    const notes = remotes.filter(r => r.note).map(r => r.name + ': ' + r.note); if (notes.length) $('finfo').textContent += ' ' + notes.join('; ') + '.';
+    try { if (/^https?:/.test(location.protocol)) history.replaceState(null, '', location.pathname + '?' + list.map(u => 'file=' + encodeURIComponent(u)).join('&')); } catch(e){}
+  }
+  return ok;
+}
+$('urlForm').addEventListener('submit', e => { e.preventDefault(); openURLs([$('urlIn').value]); });
+$('shareBtn').addEventListener('click', async () => {
+  const link = location.origin + location.pathname + '?' + $('urlIn').value.split(/[\s,]+/).filter(Boolean).map(u => 'file=' + encodeURIComponent(u)).join('&');
+  try { await navigator.clipboard.writeText(link); $('shareBtn').textContent = 'Link copied'; } catch(e){ $('finfo').textContent = 'Share link: ' + link; }
+  setTimeout(() => { $('shareBtn').textContent = 'Copy share link'; }, 1800);
+});
+
+/* ---------- Controls ---------- */
+function selectVar(n){
+  S.v = n; $('varSel').value = n;
+  setCm(DIVERGING.test(n) ? 'balance' : /temp/i.test(n) ? 'thermal' : /salt/i.test(n) ? 'haline' : /^(rho|sigma|dens)/i.test(n) ? 'dense' : /^ak/i.test(n) ? 'amp' : /^(bvf|n2)/i.test(n) ? 'deep' : /chl|phyto/i.test(n) ? 'algae' : /o2|oxy/i.test(n) ? 'oxy' : /sed|turb|tss/i.test(n) ? 'turbid' : /^(h|bath|depth)/i.test(n) ? 'deep' : 'thermal');
+}
+function setLayerUI(reset){
+  const G = S.G, mode = $('layMode').value, sl = $('laySl');
+  if (mode === 'z'){ sl.min = 0; sl.max = Math.ceil(G.hmax); sl.step = Math.max(1, Math.round(G.hmax/400)); if (reset || +sl.value > G.hmax) sl.value = G.hmax > 20 ? 10 : Math.max(1, Math.round(G.hmax/2)); $('layLabT').textContent = 'Depth'; }
+  else { sl.min = 0; sl.max = G.N - 1; sl.step = 1; if (reset) sl.value = G.N - 1; $('layLabT').textContent = 's-level'; }
+  updLayLab();
+}
+function updLayLab(){ const v = +$('laySl').value, mode = $('layMode').value; $('layLab').textContent = mode === 'z' ? v + ' m' : mode === 'off' ? '—' : (v + 1) + ' of ' + S.G.N + (v === S.G.N - 1 ? ' (surface)' : v === 0 ? ' (bottom)' : ''); }
+function setExag(){ const f = +$('exSl').value; S.exag = Math.max(1, Math.round(S.autoEx*Math.pow(4, (f - 50)/50))); S.vs = S.G.sc*S.exag; $('exLab').textContent = '×' + S.exag; $('vex').textContent = 'Vertical ×' + S.exag; }
+function setView(k){
+  const d = 150*Math.max(1, 1.25/camera.aspect); controls.autoRotate = false; $('vSpin').classList.remove('pri');
+  controls.target.set(0, -8, 0);
+  if (k === 'top') camera.position.set(0, d*1.05, 0.01); else if (k === 'side') camera.position.set(0, 4, d*0.95); else camera.position.set(-d*0.45, d*0.55, d*0.75);
+  controls.update();
+}
+$('file').addEventListener('change', e => openFiles([...e.target.files]));
+$('zdir').addEventListener('change', async e => {
+  const picked = [...e.target.files]; e.target.value = ''; $('ferr').textContent = '';
+  try {
+    const stores = zarrFromFolder(picked);
+    if (!stores.length) throw new Error('No Zarr store in that folder: pick the .zarr folder itself, or a folder that contains one (it must hold .zmetadata or zarr.json).');
+    const items = []; for (const st of stores){ busy('Opening ' + st.name + '…'); items.push({name:st.name, zarr:await ZarrSrc.open(st.store, st.name)}); }
+    await openFiles(items);
+  } catch(err){ busy(''); $('ferr').textContent = err.message; }
+});
+$('demoBtn').addEventListener('click', () => { stop(); useDataset(makeDemo()).catch(e => { $('ferr').textContent = e.message; }); });
+$('varSel').addEventListener('change', e => { selectVar(e.target.value); render(true); });
+$('cmSel').addEventListener('change', e => { setCm(e.target.value); render(false); });
+$('cmRev').addEventListener('change', () => { setCm(S.cm); render(false); });
+$('autoBtn').addEventListener('click', () => render(true));
+for (const id of ['vmin','vmax']) $(id).addEventListener('change', () => { const a = parseFloat($('vmin').value), b = parseFloat($('vmax').value); if (isFinite(a) && isFinite(b) && b > a){ S.vmin = a; S.vmax = b; $('lockR').checked = true; render(false); } });
+$('lockR').addEventListener('change', () => render(false));
+$('tSl').addEventListener('input', e => { S.t = +e.target.value; render(false); });
+$('fps').addEventListener('input', e => { $('fpsLab').textContent = e.target.value + ' frames/s'; });
+$('layMode').addEventListener('change', () => { setLayerUI(true); render(false); });
+$('laySl').addEventListener('input', () => { updLayLab(); render(false); });
+for (const id of ['secA','secB']) $(id).addEventListener('input', e => { $(id + 'Lab').textContent = e.target.value; render(false); });
+for (const id of ['secAOn','secBOn','wallsOn','arrOn','cutOn']) $(id).addEventListener('change', () => render(false));
+$('bathOn').addEventListener('change', e => { if (M_bath) M_bath.visible = e.target.checked; });
+$('psp').addEventListener('input', e => { $('pspLab').textContent = e.target.value === '0' ? 'paused' : '×' + +(e.target.value/20).toFixed(2); });
+$('exSl').addEventListener('input', () => { setExag(); setLandK(); buildBath(); render(false); });
+$('v3d').addEventListener('click', () => setView('3d')); $('vTop').addEventListener('click', () => setView('top')); $('vSide').addEventListener('click', () => setView('side'));
+$('vSpin').addEventListener('click', e => { controls.autoRotate = !controls.autoRotate; e.currentTarget.classList.toggle('pri', controls.autoRotate); });
+
+let playTimer = null;
+function stop(){ S.playing = false; clearTimeout(playTimer); $('playBtn').textContent = '▶'; $('playBtn').setAttribute('aria-label', 'Play'); }
+async function tick(){
+  if (!S.playing) return; const t0 = performance.now();
+  S.t = (S.t + 1) % S.nt; $('tSl').value = S.t; await render(false);
+  { const nx = (S.t + 1) % S.nt; for (const n of [S.v, S.ds.has('zeta') ? 'zeta' : null, ...(S.hasUV && needUV() ? [S.uName, S.vName] : [])]) if (n) frameRho(n, nx).catch(() => {}); }
+  playTimer = setTimeout(tick, Math.max(0, 1000/(+$('fps').value) - (performance.now() - t0)));
+}
+$('playBtn').addEventListener('click', () => { if (S.playing) return stop(); S.playing = true; $('playBtn').textContent = '❚❚'; $('playBtn').setAttribute('aria-label', 'Pause'); tick(); });
+addEventListener('keydown', e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  if (S.drawing && e.key === 'Escape'){ e.preventDefault(); setDrawing(false); return; }
+  if (S.drawing && e.key === 'Backspace'){ e.preventDefault(); $('undoPt').click(); return; }
+  if (e.code === 'Space'){ e.preventDefault(); $('playBtn').click(); }
+  else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft'){ if (document.activeElement.type === 'range') return; e.preventDefault(); stop(); S.t = (S.t + (e.key === 'ArrowRight' ? 1 : S.nt - 1)) % S.nt; $('tSl').value = S.t; render(false); }
+});
+
+/* ---------- Custom section along user-picked points ---------- */
+S.cpts = []; S.drawing = false;
+function bilw(A, fi, fj, off){ // NaN-aware bilinear interpolation on the rho grid
+  const G = S.G; fi = Math.min(Math.max(fi, 0), G.L - 1.001); fj = Math.min(Math.max(fj, 0), G.M - 1.001);
+  const i = Math.floor(fi), j = Math.floor(fj), a = fi - i, b = fj - j, p = (off || 0) + j*G.L + i;
+  const v = [A[p], A[p+1], A[p+G.L], A[p+G.L+1]], w = [(1 - a)*(1 - b), a*(1 - b), (1 - a)*b, a*b];
+  let s = 0, ws = 0; for (let k = 0; k < 4; k++) if (isFinite(v[k])){ s += w[k]*v[k]; ws += w[k]; }
+  return ws > 1e-6 ? s/ws : NaN;
+}
+function samplePath(){
+  const G = S.G, P = S.cpts; let out = [], dist = 0, prev = null;
+  for (let s = 0; s < P.length - 1; s++){
+    const a = P[s], b = P[s+1], n = Math.max(1, Math.ceil(Math.max(Math.abs(b.fi - a.fi), Math.abs(b.fj - a.fj))*2));
+    for (let k = s ? 1 : 0; k <= n; k++){
+      const fi = a.fi + (b.fi - a.fi)*k/n, fj = a.fj + (b.fj - a.fj)*k/n, x = bilw(G.x, fi, fj), y = bilw(G.y, fi, fj);
+      if (prev) dist += Math.hypot(x - prev[0], y - prev[1])/1000; prev = [x, y];
+      out.push({fi, fj, d:dist, vx:k === n || k === 0});
+    }
+  }
+  if (out.length > 700){ const st = Math.ceil(out.length/700); out = out.filter((q, i) => q.vx || i % st === 0); }
+  return out;
+}
+function drawMarkers(){
+  const G = S.G;
+  if (!P_cust){
+    P_cust = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({color:0xff5f45, size:2.4, depthTest:false}));
+    L_cust = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({color:0xff5f45, depthTest:false}));
+    P_cust.renderOrder = L_cust.renderOrder = 10; P_cust.frustumCulled = L_cust.frustumCulled = false; scene.add(P_cust, L_cust);
+  }
+  const y = Y(0) + 0.3, vp = [], lp = [];
+  for (const q of S.cpts) vp.push(bilw(G.SX, q.fi, q.fj), y, bilw(G.SZ, q.fi, q.fj));
+  for (const q of (S.path || S.cpts)) lp.push(bilw(G.SX, q.fi, q.fj), y, bilw(G.SZ, q.fi, q.fj));
+  P_cust.geometry.dispose(); P_cust.geometry = new THREE.BufferGeometry(); P_cust.geometry.setAttribute('position', new THREE.Float32BufferAttribute(vp, 3));
+  L_cust.geometry.dispose(); L_cust.geometry = new THREE.BufferGeometry(); L_cust.geometry.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+  const show = S.cpts.length > 0 && ($('custOn').checked || S.drawing); P_cust.visible = show; L_cust.visible = show && lp.length > 3;
+}
+const FIELD = {along:['along-path velocity','m/s'], across:['across-path velocity','m/s'], speed:['horizontal speed','m/s']};
+function buildCustom(F, Z){
+  const G = S.G, ML = G.M*G.L; disposeMesh(M_cust); M_cust = null;
+  if (L_carr){ L_carr.visible = false; }
+  S.path = S.cpts.length > 1 ? samplePath() : null; drawMarkers();
+  const n = S.cpts.length, km = S.path ? S.path[S.path.length - 1].d : 0, mode = $('custField').value, U = S.lastU, V = S.lastV, Wv = S.lastW;
+  const noUV = (mode !== 'var' || $('custArr').checked) && !U;
+  $('custInfo').textContent = n === 0 ? (S.drawing ? 'Click on the map to place the first point.' : 'Choose Draw section, then click points on the map. The section follows the polyline through them.')
+    : n === 1 ? 'One point placed. Click again to add the next one.' : `${n} points · ${km.toFixed(km < 10 ? 2 : 1)} km along the path` + (F.nk < 2 ? ' · pick a 3D variable to see the section.' : '') + (noUV ? ' · currents need 3D u and v in the file.' : '') + ($('custArr').checked && U && !Wv ? ' · no w in the file, arrows are horizontal.' : '');
+  if (!S.path || F.nk < 2){ drawProfile(null); return; }
+  const P = S.path, nn = P.length, nk = F.nk, rows = nk + 2, cols = [];
+  for (const q of P){
+    const c = {wet:bilw(G.mask, q.fi, q.fj) >= 0.5, h:bilw(G.h, q.fi, q.fj), ze:bilw(Z.ze, q.fi, q.fj), z:[], v:[], ut:[], un:[], w:[], x:bilw(G.SX, q.fi, q.fj), s:bilw(G.SZ, q.fi, q.fj), px:bilw(G.x, q.fi, q.fj), py:bilw(G.y, q.fi, q.fj), d:q.d, vx:q.vx, fi:q.fi, fj:q.fj};
+    for (let k = 0; k < nk; k++){ c.z.push(bilw(Z.z, q.fi, q.fj, k*ML)); c.v.push(bilw(F.a, q.fi, q.fj, k*ML)); }
+    c.wet = c.wet && isFinite(c.v[0]); cols.push(c);
+  }
+  // path tangent (physical and scene) and velocity projections
+  cols.forEach((c, i) => {
+    const a = cols[Math.max(0, i - 1)], b = cols[Math.min(nn - 1, i + 1)];
+    let tx = b.px - a.px, ty = b.py - a.py; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl; c.tx = tx; c.ty = ty;
+    let sx = b.x - a.x, sz = b.s - a.s; const sl = Math.hypot(sx, sz) || 1; c.sx = sx/sl; c.sz = sz/sl;
+    if (!U) return;
+    const A = bilw(G.ang, c.fi, c.fj), ca = Math.cos(A), sa = Math.sin(A);
+    for (let k = 0; k < nk; k++){
+      const u = bilw(U.a, c.fi, c.fj, Math.min(k, U.nk - 1)*ML), v = bilw(V.a, c.fi, c.fj, Math.min(k, V.nk - 1)*ML), ue = u*ca - v*sa, vn = u*sa + v*ca;
+      c.ut.push(ue*tx + vn*ty); c.un.push(-ue*ty + vn*tx); c.w.push(Wv ? bilw(Wv.a, c.fi, c.fj, Math.min(k, Wv.nk - 1)*ML) : 0);
+    }
+  });
+  // field shown on the curtain and its colour range
+  let R = null;
+  for (const c of cols) c.f = mode === 'var' || !U ? c.v : mode === 'along' ? c.ut : mode === 'across' ? c.un : c.ut.map((t, k) => Math.hypot(t, c.un[k]));
+  if (mode !== 'var' && U){
+    const DRc = depthRange(), all = []; for (const c of cols) if (c.wet) c.f.forEach((x, k) => { if (isFinite(x) && c.z[k] <= -DRc.top && c.z[k] >= -DRc.bot) all.push(x); });
+    all.sort((a, b) => a - b); const q = p => all.length ? all[Math.min(all.length - 1, Math.floor(p*all.length))] : 1;
+    R = mode === 'speed' ? {lo:0, hi:q(0.98) || 1, cm:'speed'} : (m => ({lo:-m, hi:m, cm:'balance'}))(Math.max(Math.abs(q(0.02)), Math.abs(q(0.98))) || 1);
+    const key = mode + '|' + JSON.stringify(S.cpts);
+    if ($('lockR').checked && !S.pRelock && S.pLock && S.pLock.key === key){ R.lo = S.pLock.lo; R.hi = S.pLock.hi; } else S.pLock = {key, lo:R.lo, hi:R.hi};
+    S.pRelock = false;
+    R.label = FIELD[mode][0]; R.units = FIELD[mode][1];
+  }
+  S.prange = R; S.pcols = cols; drawProfile(cols);
+  if (!$('custOn').checked) return;
+  M_cust = mkMesh(nn*rows, matC); M_cust.userData = R ? {label:R.label, units:R.units} : {};
+  const g = M_cust.geometry, pos = g.attributes.position.array, col = g.attributes.color.array, val = g.attributes.val.array, zm = g.attributes.zm.array;
+  const DR = depthRange(), zs = new Array(rows), vs = new Array(rows);
+  cols.forEach((c, i) => {
+    for (let r = 0; r < rows; r++){ const k = Math.min(nk - 1, Math.max(0, r - 1)); zs[r] = r === 0 ? -c.h : r === rows - 1 ? c.ze : c.z[k]; vs[r] = c.f[k]; }
+    c.inR = clipColumn(zs, vs, DR);
+    for (let r = 0; r < rows; r++){ const q = r*nn + i; pos[q*3] = c.x; pos[q*3+1] = Y(zs[r]); pos[q*3+2] = c.s; val[q] = vs[r]; zm[q] = zs[r]; color(vs[r], col, q*3, R); } });
+  const idx = new Uint32Array((nn - 1)*(rows - 1)*6); let m = 0;
+  for (let i = 0; i < nn - 1; i++){ if (!cols[i].wet || !cols[i+1].wet || !cols[i].inR || !cols[i+1].inR) continue;
+    for (let r = 0; r < rows - 1; r++){ const q = r*nn + i; idx[m++] = q; idx[m++] = q + 1; idx[m++] = q + nn; idx[m++] = q + 1; idx[m++] = q + nn + 1; idx[m++] = q + nn; } }
+  setIndex(M_cust, idx, m);
+  $('arrInfo').textContent = $('custArr').checked && U ? arrowLayout(cols, nk).text : '';
+  if ($('custArr').checked && U) buildSectionArrows(cols, nk);
+}
+const niceStep = x => { const e = Math.pow(10, Math.floor(Math.log10(x))), f = x/e; return (f < 1.5 ? 1 : f < 2.25 ? 2 : f < 3.5 ? 2.5 : f < 7.5 ? 5 : 10)*e; };
+function arrowLayout(cols, nk){ // vertical placement of the section arrows, shared by the 3D view and the profile
+  const mode = $('arrPlace').value, DR = depthRange();
+  let hmax = 0; for (const c of cols) if (c.wet) hmax = Math.max(hmax, c.h);
+  const top = DR.top, bot = Math.min(isFinite(DR.bot) ? DR.bot : hmax, hmax);
+  if (mode === 'z'){
+    const user = parseFloat($('arrDz').value), dz = isFinite(user) && user > 0 ? user : niceStep(Math.max(0.1, (bot - top)/12));
+    const depths = []; for (let d = Math.ceil(top/dz + 0.5 - 1e-9)*dz - dz/2; d <= bot + 1e-9 && depths.length < 400; d += dz) if (d >= top) depths.push(d);
+    return {mode, dz, depths, text:`Arrows every ${fmt(dz)} m, at ${depths.length ? fmt(depths[0]) + ', ' + (depths[1] !== undefined ? fmt(depths[1]) + ', … ' : '') : ''}m depth (z levels).`};
+  }
+  if (mode === 's'){ const stride = Math.max(1, Math.round(+$('arrDz').value) || Math.ceil(nk/12)); return {mode, stride, text:`One arrow per ${stride === 1 ? '' : stride + ' '}model s-level${stride === 1 ? '' : 's'} (${Math.ceil(nk/stride)} of ${nk}); positions follow the s-coordinate.`}; }
+  return {mode, text:'Arrows evenly spaced between seabed and surface in each column (uniform sigma).'};
+}
+function arrowSamples(cols, nk, ncol, nrow){ // arrow anchors (column, z) in the section
+  const out = [], dmax = cols[cols.length - 1].d || 1, Lay = arrowLayout(cols, nk), DR = depthRange();
+  let ci = 0;
+  for (let a = 0; a < ncol; a++){
+    const d = (a + 0.5)/ncol*dmax; while (ci < cols.length - 2 && cols[ci + 1].d < d) ci++;
+    const c = cols[ci]; if (!c.wet) continue;
+    const lo = Math.max(-c.h, -DR.bot), hi = Math.min(c.ze, -DR.top); if (!(hi > lo)) continue;
+    const push = (zz, ut, ww) => { if (isFinite(ut) && isFinite(ww)) out.push({c, z:zz, d:c.d, ut, w:ww}); };
+    const at = zz => { let k = 0; while (k < nk - 2 && c.z[k + 1] < zz) k++; const w = Math.min(1, Math.max(0, (zz - c.z[k])/(c.z[k + 1] - c.z[k] || 1))), lin = A => A[k]*(1 - w) + A[Math.min(k + 1, nk - 1)]*w; push(zz, lin(c.ut), lin(c.w)); };
+    if (Lay.mode === 'z'){ for (const dep of Lay.depths){ const zz = -dep; if (zz >= lo && zz <= hi) at(zz); } }
+    else if (Lay.mode === 's'){ for (let k = nk - 1; k >= 0; k -= Lay.stride){ const zz = c.z[k]; if (zz >= lo && zz <= hi) push(zz, c.ut[k], c.w[k]); } }
+    else for (let b = 0; b < nrow; b++) at(lo + (b + 0.5)/nrow*(hi - lo));
+  }
+  return out;
+}
+let L_carr = null;
+function buildSectionArrows(cols, nk){
+  if (!L_carr){ L_carr = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({color:0xffffff})); L_carr.frustumCulled = false; L_carr.renderOrder = 5; scene.add(L_carr); }
+  const dmax = cols[cols.length - 1].d, ncol = Math.max(8, Math.min(48, Math.round(dmax*1000*S.G.sc/2.2))), A = arrowSamples(cols, nk, ncol, 9);
+  let mx = 1e-9; for (const q of A) mx = Math.max(mx, Math.hypot(q.ut*S.G.sc, q.w*S.vs));
+  const len = dmax*1000*S.G.sc/ncol*0.85, p = [];
+  for (const q of A){
+    const m = Math.hypot(q.ut*S.G.sc, q.w*S.vs), f = m > 0 ? Math.sqrt(m/mx)*len/m : 0, hx = q.ut*S.G.sc*f, vy = q.w*S.vs*f, x0 = q.c.x, z0 = q.c.s, y0 = Y(q.z);
+    const x1 = x0 + q.c.sx*hx, z1 = z0 + q.c.sz*hx, y1 = y0 + vy;
+    const bh = -hx*0.3, bv = -vy*0.3; p.push(x0, y0, z0, x1, y1, z1);
+    for (const an of [0.45, -0.45]){ const rh = Math.cos(an)*bh - Math.sin(an)*bv, rv = Math.sin(an)*bh + Math.cos(an)*bv; p.push(x1, y1, z1, x1 + q.c.sx*rh, y1 + rv, z1 + q.c.sz*rh); }
+  }
+  L_carr.geometry.dispose(); L_carr.geometry = new THREE.BufferGeometry(); L_carr.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  L_carr.visible = true;
+}
+function drawProfile(cols, opt){
+  const box = $('profBox'); if (!cols){ box.hidden = true; return; } if (!opt) box.hidden = false;
+  const R = S.prange, leg = $('profLeg'); leg.hidden = !R;
+  if (R){ const cx = $('profCb').getContext('2d'), l = LUT[R.cm]; for (let i = 0; i < 256; i++){ cx.fillStyle = `rgb(${l[i*3]*255|0},${l[i*3+1]*255|0},${l[i*3+2]*255|0})`; cx.fillRect(i, 0, 1, 10); }
+    $('pcMin').textContent = fmt(R.lo); $('pcMax').textContent = fmt(R.hi); $('pcName').textContent = R.label + ' (' + R.units + ')'; }
+  const cv = opt ? opt.cv : $('prof'), W = opt ? opt.W : cv.clientWidth, H = opt ? opt.H : cv.clientHeight; if (!W || !H) return;
+  const dpr = opt ? opt.dpr : Math.min(devicePixelRatio || 1, 2), ml = 46, mr = 8, mt = 8, mb = 24, pw = Math.round((W - ml - mr)*dpr), ph = Math.round((H - mt - mb)*dpr);
+  cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr);
+  const ctx = cv.getContext('2d'), ink = getComputedStyle(document.body).color;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const dmax = cols[cols.length - 1].d || 1; let hmax = 1; for (const c of cols) if (c.wet) hmax = Math.max(hmax, c.h);
+  hmax *= 1.04; const DRp = depthRange(), dTop = DRp.top, dBot = Math.max(dTop + 1, isFinite(DRp.bot) ? DRp.bot : hmax); $('profLen').textContent = dmax.toFixed(dmax < 10 ? 2 : 1) + ' km';
+  const img = ctx.createImageData(pw, ph), D = img.data, rgb = new Float32Array(3); let ci = 0;
+  for (let px = 0; px < pw; px++){
+    const d = px/(pw - 1)*dmax; while (ci < cols.length - 2 && cols[ci + 1].d < d) ci++;
+    const c = Math.abs(cols[ci].d - d) <= Math.abs((cols[ci + 1] || cols[ci]).d - d) ? cols[ci] : cols[ci + 1], nk = c.z.length, F = c.f;
+    for (let py = 0; py < ph; py++){
+      const zz = -(dTop + py/(ph - 1)*(dBot - dTop)), o = (py*pw + px)*4;
+      if (!c.wet || zz < -c.h){ D[o] = 112; D[o+1] = 118; D[o+2] = 108; D[o+3] = 255; continue; }
+      if (zz > c.ze) continue;
+      let v;
+      if (zz <= c.z[0]) v = F[0]; else if (zz >= c.z[nk - 1]) v = F[nk - 1];
+      else { let k = 0; while (k < nk - 2 && c.z[k + 1] < zz) k++; const w = (zz - c.z[k])/(c.z[k + 1] - c.z[k] || 1); v = F[k]*(1 - w) + F[k + 1]*w; }
+      color(v, rgb, 0, R); D[o] = rgb[0]*255; D[o+1] = rgb[1]*255; D[o+2] = rgb[2]*255; D[o+3] = 255;
+    }
+  }
+  ctx.putImageData(img, Math.round(ml*dpr), Math.round(mt*dpr));
+  ctx.scale(dpr, dpr);
+  const X = d => ml + d/dmax*(W - ml - mr), Yp = z => mt + (-z - dTop)/(dBot - dTop)*(H - mt - mb);
+  if ($('custArr').checked && cols[0].ut.length){ // arrows in the profile, w scaled by the plot's own aspect
+    const nk = cols[0].z.length, ncol = Math.max(6, Math.round((W - ml - mr)/26)), A = arrowSamples(cols, nk, ncol, Math.max(4, Math.round((H - mt - mb)/24)));
+    const kx = (W - ml - mr)/(dmax*1000), ky = (H - mt - mb)/(dBot - dTop); let mx = 1e-9; for (const q of A) mx = Math.max(mx, Math.hypot(q.ut*kx, q.w*ky));
+    const len = (W - ml - mr)/ncol*0.8;
+    for (const q of A){
+      const m = Math.hypot(q.ut*kx, q.w*ky), f = m > 0 ? Math.sqrt(m/mx)*len/m : 0, x0 = X(q.d), y0 = Yp(q.z), dx = q.ut*kx*f, dy = -q.w*ky*f, x1 = x0 + dx, y1 = y0 + dy, a = Math.atan2(dy, dx), hl = Math.min(5, Math.hypot(dx, dy)*0.45);
+      for (const [st, lw] of [['rgba(0,0,0,.55)', 2.6], ['#fff', 1.2]]){
+        ctx.strokeStyle = st; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+        ctx.moveTo(x1, y1); ctx.lineTo(x1 - hl*Math.cos(a - 0.5), y1 - hl*Math.sin(a - 0.5)); ctx.moveTo(x1, y1); ctx.lineTo(x1 - hl*Math.cos(a + 0.5), y1 - hl*Math.sin(a + 0.5)); ctx.stroke();
+      }
+    }
+  }
+  ctx.fillStyle = ink; ctx.font = '12px Inter, sans-serif'; ctx.lineWidth = 1;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const f of [0, 0.5, 1]){ const yy = mt + f*(H - mt - mb); const dv = Math.round(dTop + f*(dBot - dTop)); ctx.fillText((dv ? -dv : 0) + ' m', ml - 6, yy); }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('0', ml, H - mb + 6);
+  ctx.textAlign = 'right'; ctx.fillText(dmax.toFixed(dmax < 10 ? 1 : 0) + ' km', W - mr, H - mb + 6);
+  ctx.fillStyle = '#ff5f45';
+  for (const c of cols) if (c.vx){ const xx = X(c.d); ctx.beginPath(); ctx.moveTo(xx - 4, mt - 7); ctx.lineTo(xx + 4, mt - 7); ctx.lineTo(xx, mt - 1); ctx.fill(); }
+}
+function addPoint(e){
+  const G = S.G, r = renderer.domElement.getBoundingClientRect(); mouse.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects([M_lay && M_lay.visible ? M_lay : null, M_bath].filter(Boolean), false)[0]; if (!hit || !hit.face) return;
+  const g = hit.object.geometry, P = g.attributes.position, f = hit.face, nI = G.I.length;
+  tri.set(new THREE.Vector3().fromBufferAttribute(P, f.a), new THREE.Vector3().fromBufferAttribute(P, f.b), new THREE.Vector3().fromBufferAttribute(P, f.c)); tri.getBarycoord(hit.point, bc);
+  const fi = G.I[f.a % nI]*bc.x + G.I[f.b % nI]*bc.y + G.I[f.c % nI]*bc.z, fj = G.J[Math.floor(f.a/nI)]*bc.x + G.J[Math.floor(f.b/nI)]*bc.y + G.J[Math.floor(f.c/nI)]*bc.z;
+  S.cpts.push({fi, fj}); refreshCustom();
+}
+function refreshCustom(){ if (S.lastF) buildCustom(S.lastF, S.lastZ); }
+function setDrawing(on, quiet){
+  S.drawing = on; view.classList.toggle('drawing', on);
+  const b = $('drawBtn'); b.textContent = on ? 'Finish drawing' : 'Draw section'; b.classList.toggle('pri', on);
+  if (on){ stop(); setView('top'); }
+  else if (S.cpts.length > 1 && +$('layOp').value === 100 && $('layMode').value !== 'off'){ $('layOp').value = 45; setOpacity(); }
+  if (S.G && !quiet) render(false);
+}
+function setOpacity(){ const v = +$('layOp').value; matLay.opacity = v/100; matLay.transparent = v < 100; matLay.depthWrite = v === 100; matLay.needsUpdate = true; $('opLab').textContent = v + '%'; }
+$('layOp').addEventListener('input', setOpacity);
+$('drawBtn').addEventListener('click', () => setDrawing(!S.drawing));
+$('undoPt').addEventListener('click', () => { S.cpts.pop(); refreshCustom(); });
+$('clearPts').addEventListener('click', () => { S.cpts = []; $('ptsOut').hidden = true; refreshCustom(); });
+$('custOn').addEventListener('change', () => render(false));
+$('custField').addEventListener('change', () => render(false));
+$('custArr').addEventListener('change', () => render(false));
+$('arrPlace').addEventListener('change', () => { const m = $('arrPlace').value; $('arrDz').value = ''; $('arrDz').placeholder = m === 'z' ? 'Δz auto (m)' : m === 's' ? 'every n levels' : '—'; $('arrDz').disabled = m === 'sigma'; render(false); });
+$('arrDz').addEventListener('change', () => render(false));
+$('copyPts').addEventListener('click', async () => {
+  const G = S.G; if (!S.cpts.length) return;
+  const geo = !!(G.lon && G.lat), lines = [geo ? 'i,j,lon,lat' : 'i,j,x_km,y_km'];
+  for (const q of S.cpts) lines.push([q.fi.toFixed(2), q.fj.toFixed(2), geo ? bilw(G.lon, q.fi, q.fj).toFixed(5) : (bilw(G.x, q.fi, q.fj)/1000).toFixed(3), geo ? bilw(G.lat, q.fi, q.fj).toFixed(5) : (bilw(G.y, q.fi, q.fj)/1000).toFixed(3)].join(','));
+  const t = lines.join('\n'), out = $('ptsOut'); out.value = t; out.hidden = false;
+  try { await navigator.clipboard.writeText(t); $('copyPts').textContent = 'Copied'; } catch(e){ out.select(); $('copyPts').textContent = 'Select & copy below'; }
+  setTimeout(() => { $('copyPts').textContent = 'Copy points'; }, 1800);
+});
+const roProf = new ResizeObserver(() => { if (S.pcols && !$('profBox').hidden) drawProfile(S.pcols); }); roProf.observe($('profBox'));
+
+/* ---------- Export: figure (PNG) and animation (MP4/WebM) ---------- */
+let DL = null; try { if (window.claude && claude.use) claude.use('downloads').then(d => { DL = d; }).catch(() => {}); } catch(e){}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function exportSize(){ const v = $('exSize').value; let W, H; if (v === 'view'){ W = view.clientWidth*2; H = view.clientHeight*2; } else [W, H] = v.split('x').map(Number); return [W & ~1, H & ~1]; }
+function paintBg(ctx, W, H, bg){
+  ctx.clearRect(0, 0, W, H); if (bg === 'transparent') return;
+  if (bg === 'white'){ ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); return; }
+  const g = ctx.createRadialGradient(W*0.5, H*0.1, 0, W*0.5, H*0.1, Math.hypot(W, H)*0.75);
+  g.addColorStop(0, '#0f4150'); g.addColorStop(0.45, '#082a35'); g.addColorStop(1, '#041419'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function rrect(ctx, x, y, w, h, r){ ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function lutBar(ctx, l, x, y, w, h){ for (let i = 0; i < 256; i++){ ctx.fillStyle = `rgb(${l[i*3]*255|0},${l[i*3+1]*255|0},${l[i*3+2]*255|0})`; ctx.fillRect(x + i/256*w, y, w/256 + 0.6, h); } }
+function drawOverlay(ctx, W, H, bg){
+  const k = Math.min(W, H)/880, light = bg === 'white', ink = light ? '#0c2229' : '#e8f6f5', sub = light ? '#4d6a70' : '#a9cfd0', pad = 24*k;
+  if ($('exLabels').checked){
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    ctx.fillStyle = ink; ctx.font = `600 ${26*k}px Archivo, Inter, sans-serif`; ctx.fillText($('vtitle').textContent, pad, pad, W*0.6);
+    ctx.fillStyle = sub; ctx.font = `${15*k}px Inter, sans-serif`; ctx.fillText($('vsub').textContent, pad, pad + 36*k, W*0.6);
+    ctx.textAlign = 'right'; ctx.fillStyle = ink; ctx.font = `600 ${24*k}px Archivo, Inter, sans-serif`; ctx.fillText($('clock').textContent, W - pad, pad, W*0.36);
+    if ($('wLab').textContent){ ctx.textBaseline = 'top'; ctx.fillStyle = '#ffe58a'; if (light) ctx.fillStyle = '#8a6a00'; ctx.font = `${14*k}px Inter, sans-serif`; ctx.fillText($('wLab').textContent, W - pad, pad + 36*k, W*0.4); }
+    ctx.textBaseline = 'bottom'; ctx.fillStyle = sub; ctx.font = `${13*k}px Inter, sans-serif`; ctx.fillText('Vertical exaggeration ×' + S.exag + ($('topoOn').checked && S.G.topo ? ' · land ×' + (S.exag*S.landK).toFixed(1) : ''), W - pad, H - pad - 18*k);
+    ctx.font = `${12*k}px Inter, sans-serif`; ctx.fillText('© 2026 Andrés Sepúlveda', W - pad, H - pad);
+    const bw = 320*k, bh = 16*k, bx = pad, by = H - pad - 26*k - bh;
+    ctx.textAlign = 'left'; ctx.fillStyle = ink; ctx.font = `${15*k}px Inter, sans-serif`; ctx.fillText($('cbName').textContent, bx, by - 8*k, W*0.5);
+    lutBar(ctx, LUT[S.cmk], bx, by, bw, bh);
+    ctx.textBaseline = 'top'; ctx.font = `${14*k}px Inter, sans-serif`; const ty = by + bh + 6*k;
+    ctx.fillText(fmt(S.vmin), bx, ty); ctx.textAlign = 'center'; ctx.fillText(fmt((S.vmin + S.vmax)/2), bx + bw/2, ty); ctx.textAlign = 'right'; ctx.fillText(fmt(S.vmax), bx + bw, ty);
+  }
+  if ($('exProf').checked && S.pcols && !$('profBox').hidden && $('custOn').checked){
+    const R = S.prange, pw = Math.min(W*0.38, 560*k), ph = pw*200/460, pc = document.createElement('canvas');
+    drawProfile(S.pcols, {cv:pc, W:pw/k, H:ph/k, dpr:k});
+    const legH = R ? 34*k : 0, bh = ph + legH + 44*k;
+    const x = W - pad - pw - 14*k, y = H - pad - 30*k - bh + 30*k;
+    ctx.fillStyle = getComputedStyle($('panel')).backgroundColor; rrect(ctx, x - 14*k, y - 30*k, pw + 28*k, bh, 10*k); ctx.fill();
+    ctx.fillStyle = getComputedStyle(document.body).color; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.font = `600 ${14*k}px Inter, sans-serif`;
+    ctx.fillText('Custom section · ' + $('profLen').textContent + ' · ' + (R ? R.label + ' (' + R.units + ')' : S.v), x, y - 22*k, pw);
+    ctx.drawImage(pc, x, y, pw, ph);
+    if (R){ const cy = y + ph + 6*k; lutBar(ctx, LUT[R.cm], x, cy, pw, 9*k); ctx.fillStyle = getComputedStyle(document.body).color; ctx.font = `${12*k}px Inter, sans-serif`; ctx.fillText(fmt(R.lo), x, cy + 12*k); ctx.textAlign = 'right'; ctx.fillText(fmt(R.hi), x + pw, cy + 12*k); }
+  }
+}
+function setRenderSize(W, H){ renderer.setPixelRatio(1); renderer.setSize(W, H, false); camera.aspect = W/H; camera.updateProjectionMatrix(); }
+function restoreRenderSize(){ renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); camera.aspect = w/h; camera.updateProjectionMatrix(); }
+function composite(out, bg){ const ctx = out.getContext('2d'); renderer.render(scene, camera); paintBg(ctx, out.width, out.height, bg); ctx.drawImage(renderer.domElement, 0, 0, out.width, out.height); drawOverlay(ctx, out.width, out.height, bg); }
+const baseName = () => ($('vtitle').textContent.replace(/\.(nc|nc4|cdf)\b/gi, '').replace(/\(.*?\)/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'croco') + '_' + String(S.v).replace(/[^A-Za-z0-9_-]+/g, '_');
+let exBlob = null, exName = '', exURL = null;
+function showExport(blob, name, kind){
+  exBlob = blob; exName = name; if (exURL) URL.revokeObjectURL(exURL); exURL = URL.createObjectURL(blob);
+  const prev = $('exPrev'); prev.textContent = '';
+  const el = document.createElement(kind === 'video' ? 'video' : 'img'); el.src = exURL;
+  if (kind === 'video'){ el.controls = true; el.loop = true; el.muted = true; el.autoplay = true; el.playsInline = true; } else el.alt = 'Exported figure';
+  prev.append(el); $('exTitle').textContent = kind === 'video' ? 'Animation ready' : 'Figure ready';
+  $('exMeta').textContent = name + ' · ' + (blob.size/1048576).toFixed(blob.size < 1048576 ? 2 : 1) + ' MB';
+  $('exSave').textContent = 'Download'; $('exModal').hidden = false; $('exSave').focus();
+}
+$('exClose').addEventListener('click', () => { $('exModal').hidden = true; const v = $('exPrev').querySelector('video'); if (v) v.pause(); });
+$('exModal').addEventListener('click', e => { if (e.target === $('exModal')) $('exClose').click(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('exModal').hidden){ e.stopPropagation(); $('exClose').click(); } }, true);
+$('exSave').addEventListener('click', async () => {
+  if (!exBlob) return; const b = $('exSave');
+  if (DL){
+    try { await DL.save({filename:exName, data:exBlob}); b.textContent = 'Saved'; }
+    catch(e){ b.textContent = 'Download'; $('exNote').textContent = e && e.code === 'declined' ? 'Download cancelled.' : 'Saving is not available here (' + ((e && e.code) || 'error') + '). Right-click or long-press the preview and choose Save.'; }
+    return;
+  }
+  const a = document.createElement('a'); a.href = exURL; a.download = exName; document.body.appendChild(a); a.click(); a.remove(); b.textContent = 'Downloaded';
+});
+$('exPng').addEventListener('click', async () => {
+  if (!S.G) return; const [W, H] = exportSize(), bg = $('exBg').value, out = document.createElement('canvas'); out.width = W; out.height = H;
+  try { await document.fonts.ready; } catch(e){}
+  setRenderSize(W, H); try { composite(out, bg); } finally { restoreRenderSize(); }
+  out.toBlob(b => { if (b) showExport(b, baseName() + '_step' + (S.t + 1) + '.png', 'image'); else $('exInfo').textContent = 'This browser could not create the PNG.'; }, 'image/png');
+});
+$('exVid').addEventListener('click', async () => {
+  if (!S.G || S.recording) return;
+  const info = $('exInfo');
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream){ info.textContent = 'This browser cannot record video. Use a recent Chrome, Edge, Firefox or Safari.'; return; }
+  const mime = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => { try { return MediaRecorder.isTypeSupported(m); } catch(e){ return false; } });
+  if (!mime){ info.textContent = 'No supported video format in this browser.'; return; }
+  const a = Math.max(1, Math.min(S.nt, Math.round(+$('exFrom').value) || 1)) - 1, b = Math.max(a + 1, Math.min(S.nt, Math.round(+$('exTo').value) || S.nt)) - 1, fps = Math.max(1, Math.min(30, +$('exFps').value || 8));
+  const nf = b - a + 1, [W, H] = exportSize(), bg = $('exBg').value === 'transparent' ? 'ocean' : $('exBg').value;
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const stream = out.captureStream(0), track = stream.getVideoTracks()[0], chunks = [];
+  const rec = new MediaRecorder(stream, {mimeType:mime, videoBitsPerSecond:Math.round(Math.min(40e6, Math.max(4e6, W*H*fps*0.12)))});
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  stop(); S.recording = true; view.classList.add('recording'); for (const id of ['exVid','exPng','playBtn','tSl']) $(id).disabled = true;
+  const orbit = $('exOrbit').checked, tgt = controls.target.clone(), cam0 = camera.position.clone(), auto = controls.autoRotate; controls.autoRotate = false;
+  try { await document.fonts.ready; } catch(e){}
+  setRenderSize(W, H);
+  try {
+    rec.start(); rec.pause();
+    for (let n = 0; n < nf; n++){
+      S.t = a + n; $('tSl').value = S.t; $('recBadge').textContent = `Recording step ${S.t + 1} (${n + 1} of ${nf})…`; info.textContent = $('recBadge').textContent;
+      await render(false);
+      frameRho(S.v, Math.min(b, S.t + 1)).catch(() => {});
+      if (orbit){ const ang = 2*Math.PI*n/nf, v = cam0.clone().sub(tgt); v.applyAxisAngle(new THREE.Vector3(0, 1, 0), ang); camera.position.copy(tgt).add(v); camera.lookAt(tgt); }
+      composite(out, bg);
+      if (rec.state === 'paused') rec.resume();
+      if (track.requestFrame) track.requestFrame();
+      await sleep(1000/fps);
+      if (n < nf - 1) rec.pause();
+    }
+    await new Promise(r => { rec.onstop = r; rec.stop(); });
+  } catch(e){ console.error(e); info.textContent = 'Recording failed: ' + e.message; }
+  finally {
+    restoreRenderSize(); if (orbit){ camera.position.copy(cam0); controls.target.copy(tgt); controls.update(); } controls.autoRotate = auto;
+    S.recording = false; view.classList.remove('recording'); for (const id of ['exVid','exPng','playBtn','tSl']) $(id).disabled = false;
+  }
+  if (chunks.length){
+    const ext = /mp4/.test(mime) ? 'mp4' : 'webm', blob = new Blob(chunks, {type:'video/' + ext});
+    info.textContent = `${nf} frames at ${fps} fps, ${W}×${H}, ${ext.toUpperCase()}.`;
+    showExport(blob, baseName() + `_steps${a + 1}-${b + 1}.` + ext, 'video');
+  }
+});
+
+/* ---------- Wind overlay ---------- */
+const WIND_PAIRS = [['uwnd','vwnd','wind'], ['Uwind','Vwind','wind'], ['u10','v10','wind'], ['U10','V10','wind'], ['sustr','svstr','wind stress'], ['taux','tauy','wind stress']];
+const NW = 2200, TL = 8, wHist = new Float32Array(NW*TL*2), wAge = new Float32Array(NW);
+let L_wind = null, L_warr = null;
+function initWind(){
+  for (const o of [L_wind, L_warr]) if (o){ scene.remove(o); o.geometry.dispose(); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NW*(TL - 1)*6), 3)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NW*(TL - 1)*6), 3));
+  L_wind = new THREE.LineSegments(g, new THREE.LineBasicMaterial({vertexColors:true, transparent:true, blending:THREE.AdditiveBlending, depthWrite:false})); L_wind.frustumCulled = false; L_wind.visible = false; scene.add(L_wind);
+  const ga = new THREE.BufferGeometry(); ga.setAttribute('position', new THREE.BufferAttribute(new Float32Array(2000*6*3), 3));
+  L_warr = new THREE.LineSegments(ga, new THREE.LineBasicMaterial({color:0xffe58a})); L_warr.frustumCulled = false; L_warr.visible = false; scene.add(L_warr);
+  for (let n = 0; n < NW; n++) wSpawn(n);
+  S.wind = null; S.wField = null; S.wTimes = null;
+}
+function wSpawn(n){ const G = S.G, fi = Math.random()*(G.L - 1.01), fj = Math.random()*(G.M - 1.01); for (let k = 0; k < TL; k++){ wHist[(n*TL + k)*2] = fi; wHist[(n*TL + k)*2 + 1] = fj; } wAge[n] = 40 + Math.random()*120; }
+function windSetup(){
+  const ds = S.ds, G = S.G, ok = n => { if (!ds.has(n)) return false; const sh = ds.info(n).shape; if (sh.length !== 3) return false; const [a, b] = sh.slice(-2); return (a === G.M || a === G.M - 1) && (b === G.L || b === G.L - 1); };
+  const found = WIND_PAIRS.filter(([u, v]) => ok(u) && ok(v));
+  const sel = $('wSrc'), prev = sel.value;
+  sel.innerHTML = found.length ? found.map(([u, v, k]) => `<option value="${u},${v}">${u} / ${v} (${k})</option>`).join('') : '<option value="">No wind variables found</option>';
+  sel.disabled = !found.length; if (found.some(f => f.slice(0, 2).join() === prev)) sel.value = prev;
+  if (!found.length){ $('wOn').checked = false; $('wLab').textContent = ''; }
+  $('wInfo').textContent = found.length ? `${found.length} wind source${found.length > 1 ? 's' : ''} found.` : 'No uwnd/vwnd, Uwind/Vwind, u10/v10 or sustr/svstr in the open files. Add a forcing file such as croco_blk.nc.';
+}
+function toDays(v, units, name){ const u = (units || '').toLowerCase(); if (/day/.test(u)) return v; if (/hour/.test(u)) return v/24; if (/min/.test(u)) return v/1440; if (/sec/.test(u)) return v/86400; return /bulk|sms|srf|wnd|frc/.test(name) ? v : v/86400; }
+function windIndex(name, t){
+  const ds = S.ds, n = ds.info(name).shape[0], src = ds.src(name);
+  const tv = ['bulk_time','wnd_time','sms_time','srf_time','frc_time','time','ocean_time','scrum_time','Time'].find(c => ds.has(c) && ds.src(c) === src && ds.info(c).shape.join() === String(n));
+  if (!tv || !S.times || !S.tName){ return n === S.nt ? t : Math.min(n - 1, Math.round(t*(n - 1)/Math.max(1, S.nt - 1))); }
+  if (tv === S.tName && n === S.nt) return t;
+  if (!S.wTimes || S.wTimes.name !== tv + '|' + n) return null;
+  let tm = toDays(S.times[t], str(ds.attr(S.tName, 'units')), S.tName);
+  const W = S.wTimes.d, cyc = num(ds.attr(tv, 'cycle_length'));
+  if (cyc){ tm = W[0] + ((tm - W[0]) % cyc + cyc) % cyc; }
+  let best = 0; for (let i = 1; i < W.length; i++) if (Math.abs(W[i] - tm) < Math.abs(W[best] - tm)) best = i;
+  return best;
+}
+async function loadWindTimes(name){
+  const ds = S.ds, n = ds.info(name).shape[0], src = ds.src(name);
+  const tv = ['bulk_time','wnd_time','sms_time','srf_time','frc_time','time','ocean_time','scrum_time','Time'].find(c => ds.has(c) && ds.src(c) === src && ds.info(c).shape.join() === String(n));
+  if (!tv || (tv === S.tName && n === S.nt)) return;
+  if (S.wTimes && S.wTimes.name === tv + '|' + n) return;
+  const a = await ds.readAll(tv), u = str(ds.attr(tv, 'units'));
+  S.wTimes = {name:tv + '|' + n, d:Array.from(a, v => toDays(v, u, tv))};
+}
+async function updateWind(t, my){
+  const on = $('wOn').checked && $('wSrc').value;
+  if (!on){ S.wField = null; if (L_wind){ L_wind.visible = false; L_warr.visible = false; } $('wLab').textContent = ''; return; }
+  const [un, vn] = $('wSrc').value.split(','), ds = S.ds, G = S.G;
+  try {
+    await loadWindTimes(un);
+    const wi = windIndex(un, t); if (wi === null) return;
+    const U = await frameRho(un, wi, true), V = await frameRho(vn, wi, true); if (my !== S.token) return;
+    const A = G.ang, ML = G.M*G.L, u = new Float32Array(ML), v = new Float32Array(ML); let mx = 0;
+    for (let p = 0; p < ML; p++){ u[p] = isFinite(U.a[p]) ? U.a[p] : 0; v[p] = isFinite(V.a[p]) ? V.a[p] : 0; mx = Math.max(mx, Math.hypot(u[p], v[p])); }
+    S.wField = {u, v, max:mx || 1e-9};
+    const stress = /str|tau/i.test(un), unit = stress ? 'N/m²' : 'm/s';
+    let tl = ''; if (S.wTimes && S.wTimes.name.startsWith('')){ const tvn = S.wTimes.name.split('|')[0]; if (tvn !== S.tName) tl = ` · ${tvn}[${wi + 1}]`; }
+    $('wLab').textContent = `${stress ? 'Wind stress' : 'Wind'} (${un}, ${vn}) · max ${fmt(mx)} ${unit}` + tl;
+    buildWindArrows();
+  } catch(e){ console.error(e); $('wInfo').textContent = 'Could not read the wind: ' + e.message; }
+}
+const windY = () => Y(0) + (+$('wH').value)/100*30 + 0.3;
+function buildWindArrows(){
+  const F = S.wField, G = S.G, st = $('wStyle').value; if (!F || st === 'streaks'){ L_warr.visible = false; return; }
+  const pos = L_warr.geometry.attributes.position.array, step = Math.max(2, Math.ceil(Math.max(G.L, G.M)/26)), y = windY(); let n = 0;
+  for (let j = Math.floor(step/2); j < G.M - 1; j += step) for (let i = Math.floor(step/2); i < G.L - 1; i += step){
+    const p = j*G.L + i, u = F.u[p], v = F.v[p]; if (n > 1990*6) break;
+    const ex = G.SX[p+1] - G.SX[p], ez = G.SZ[p+1] - G.SZ[p], nx = G.SX[p+G.L] - G.SX[p], nz = G.SZ[p+G.L] - G.SZ[p], le = Math.hypot(ex, ez) || 1, ln = Math.hypot(nx, nz) || 1, cell = (le + ln)/2*step*0.9;
+    const dx = (u*ex/le + v*nx/ln)/F.max*cell, dz = (u*ez/le + v*nz/ln)/F.max*cell, x0 = G.SX[p], z0 = G.SZ[p], x1 = x0 + dx, z1 = z0 + dz, hx = -dx*0.3, hz = -dz*0.3;
+    pos.set([x0, y, z0, x1, y, z1, x1, y, z1, x1 + hx - hz*0.6, y, z1 + hz + hx*0.6, x1, y, z1, x1 + hx + hz*0.6, y, z1 + hz - hx*0.6], n*3); n += 6;
+  }
+  L_warr.geometry.setDrawRange(0, n); L_warr.geometry.attributes.position.needsUpdate = true; L_warr.visible = true;
+}
+function stepWind(){
+  const F = S.wField; if (!L_wind) return;
+  if (!F || $('wStyle').value === 'arrows'){ L_wind.visible = false; return; }
+  const G = S.G, pos = L_wind.geometry.attributes.position.array, col = L_wind.geometry.attributes.color.array, y = windY();
+  let pmMax = 0; for (let p = 0; p < G.M*G.L; p += 97) pmMax = Math.max(pmMax, G.pm[p], G.pn[p]);
+  const dt = 0.32/(F.max*pmMax);
+  for (let n = 0; n < NW; n++){
+    const b = n*TL*2; let fi = wHist[b], fj = wHist[b + 1];
+    const u = bil(F.u, fi, fj), v = bil(F.v, fi, fj);
+    if (!isFinite(u) || (wAge[n] -= 1) < 0){ wSpawn(n); }
+    else {
+      for (let k = TL - 1; k > 0; k--){ wHist[b + k*2] = wHist[b + (k - 1)*2]; wHist[b + k*2 + 1] = wHist[b + (k - 1)*2 + 1]; }
+      fi += u*bil(G.pm, fi, fj)*dt; fj += v*bil(G.pn, fi, fj)*dt;
+      if (fi < 0 || fj < 0 || fi > G.L - 1.01 || fj > G.M - 1.01) wSpawn(n); else { wHist[b] = fi; wHist[b + 1] = fj; }
+    }
+    const sp = isFinite(u) ? Math.min(1, Math.hypot(u, v)/F.max) : 0;
+    for (let k = 0; k < TL - 1; k++){
+      const o = (n*(TL - 1) + k)*6, a0 = b + k*2, a1 = b + (k + 1)*2, i0 = Math.min(wHist[a0], G.L - 1.001), j0 = Math.min(wHist[a0 + 1], G.M - 1.001), i1 = Math.min(wHist[a1], G.L - 1.001), j1 = Math.min(wHist[a1 + 1], G.M - 1.001);
+      pos[o] = bil(G.SX, i0, j0); pos[o+1] = y; pos[o+2] = bil(G.SZ, i0, j0); pos[o+3] = bil(G.SX, i1, j1); pos[o+4] = y; pos[o+5] = bil(G.SZ, i1, j1);
+      if (!isFinite(pos[o]) || !isFinite(pos[o+3])){ pos[o] = pos[o+3] = 0; pos[o+1] = pos[o+4] = -9999; pos[o+2] = pos[o+5] = 0; }
+      const f0 = (1 - k/(TL - 1))*(0.35 + 0.65*sp), f1 = (1 - (k + 1)/(TL - 1))*(0.35 + 0.65*sp);
+      col[o] = f0; col[o+1] = 0.9*f0; col[o+2] = 0.55*f0; col[o+3] = f1; col[o+4] = 0.9*f1; col[o+5] = 0.55*f1;
+    }
+  }
+  L_wind.geometry.attributes.position.needsUpdate = true; L_wind.geometry.attributes.color.needsUpdate = true; L_wind.visible = true;
+}
+$('wOn').addEventListener('change', () => { if ($('wOn').checked && !$('wSrc').value){ $('wOn').checked = false; return; } render(false); });
+$('wSrc').addEventListener('change', () => render(false));
+$('wStyle').addEventListener('change', () => { buildWindArrows(); });
+$('wH').addEventListener('input', () => { $('wHLab').textContent = $('wH').value + '%'; buildWindArrows(); });
+$('wHLab').textContent = $('wH').value + '%';
+$('wFile').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length || !S.ds) return;
+  try {
+    for (const f of files){
+      const head = new Uint8Array(await f.slice(0, 8).arrayBuffer()); busy('Opening ' + f.name + '…');
+      if (head[0] === 67 && head[1] === 68 && head[2] === 70) S.ds.srcs.push(await NC3.open(f));
+      else if (head[1] === 72 && head[2] === 68 && head[3] === 70) S.ds.srcs.push(await H5.open(f));
+      else throw new Error(f.name + ' is not a NetCDF file.');
+    }
+    busy(''); S.wTimes = null; windSetup();
+    if ($('wSrc').value){ $('wOn').checked = true; render(false); }
+  } catch(err){ busy(''); $('wInfo').textContent = err.message; }
+});
+
+/* ---------- Land topography from Terrarium elevation tiles ---------- */
+function setLandK(){
+  const G = S.G; if (!G) return;
+  const auto = G.topoMax ? Math.min(1, 0.8*G.hmax/G.topoMax) : 1;
+  S.landK = auto*Math.pow(4, (+$('topoSc').value - 50)/50);
+  $('topoLab').textContent = G.topo && $('topoOn').checked ? '×' + (S.exag*S.landK).toFixed(1) + ' (sea ×' + S.exag + ')' : '—';
+}
+async function loadTopo(){
+  const G = S.G, info = $('topoInfo');
+  if (!G.lon || !G.lat){ info.textContent = 'This grid has no lon_rho/lat_rho, so the elevation server cannot be used (the demo fjord has none).'; $('topoOn').checked = false; return; }
+  if (!G.topo){
+    let lo0 = 180, lo1 = -180, la0 = 90, la1 = -90; for (let p = 0; p < G.lon.length; p++){ lo0 = Math.min(lo0, G.lon[p]); lo1 = Math.max(lo1, G.lon[p]); la0 = Math.min(la0, G.lat[p]); la1 = Math.max(la1, G.lat[p]); }
+    const tx = (lo, z) => (lo + 180)/360*2**z*256, ty = (la, z) => { const r = la*Math.PI/180; return (1 - Math.log(Math.tan(r) + 1/Math.cos(r))/Math.PI)/2*2**z*256; };
+    const dx = 1/Math.max(1e-9, G.pm[(G.M*G.L/2)|0]), latm = (la0 + la1)/2;
+    let zmax = Math.min(14, Math.max(2, Math.ceil(Math.log2(156543*Math.cos(latm*Math.PI/180)/(dx/2)))));
+    let z = zmax, tiles;
+    for (; z >= 1; z--){ const x0 = Math.floor(tx(lo0, z)/256), x1 = Math.floor(tx(lo1, z)/256), y0 = Math.floor(ty(la1, z)/256), y1 = Math.floor(ty(la0, z)/256); tiles = []; for (let X = x0; X <= x1; X++) for (let Yt = y0; Yt <= y1; Yt++) tiles.push([X, Yt]); if (tiles.length <= 36) break; }
+    const tpl = $('topoUrl').value.trim(), data = new Map(); let done = 0;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256; const cx = cv.getContext('2d', {willReadFrequently:true});
+    try {
+      const queue = tiles.slice(), worker = async () => { while (queue.length){ const [X, Yt] = queue.shift();
+        const url = tpl.replace('{z}', z).replace('{x}', X).replace('{y}', Yt), r = await fetch(url);
+        if (!r.ok) throw new Error('the elevation server answered HTTP ' + r.status + ' for ' + url);
+        const bmp = await createImageBitmap(await r.blob()); cx.clearRect(0, 0, 256, 256); cx.drawImage(bmp, 0, 0); data.set(X + ',' + Yt, cx.getImageData(0, 0, 256, 256).data);
+        busy(`Downloading elevation tiles ${++done} of ${tiles.length} (zoom ${z})…`); } };
+      await Promise.all(Array.from({length:Math.min(6, tiles.length)}, worker));
+    } catch(e){
+      busy(''); $('topoOn').checked = false;
+      info.textContent = e instanceof TypeError ? 'Could not reach the elevation server. Inside Claude the page cannot connect to outside servers: use the standalone HTML file or the copy served by serve_croco.py (with internet access).' : 'Topography failed: ' + e.message;
+      return;
+    }
+    const elev = (X, Yp) => { const tX = Math.floor(X/256), tY = Math.floor(Yp/256), d = data.get(tX + ',' + tY); if (!d) return NaN; const px = Math.min(255, Math.max(0, Math.floor(X - tX*256))), py = Math.min(255, Math.max(0, Math.floor(Yp - tY*256))), o = (py*256 + px)*4; return d[o]*256 + d[o+1] + d[o+2]/256 - 32768; };
+    const topo = new Float32Array(G.M*G.L); let emax = 0;
+    for (let p = 0; p < topo.length; p++){
+      const X = tx(G.lon[p], z) - 0.5, Yp = ty(G.lat[p], z) - 0.5, x0 = Math.floor(X), y0 = Math.floor(Yp), a = X - x0, b = Yp - y0;
+      const e = elev(x0, y0)*(1 - a)*(1 - b) + elev(x0 + 1, y0)*a*(1 - b) + elev(x0, y0 + 1)*(1 - a)*b + elev(x0 + 1, y0 + 1)*a*b;
+      topo[p] = e; if (G.mask[p] < 0.5 && e > emax) emax = e;
+    }
+    G.topo = topo; G.topoMax = emax || 1; busy('');
+    info.textContent = `${tiles.length} tiles at zoom ${z}; highest land point in the domain ${Math.round(emax)} m. Elevation: AWS Terrain Tiles (Mapzen), from SRTM, GMTED2010, ETOPO1 and other sources.`;
+  }
+  setLandK(); buildBath(); render(false);
+}
+$('topoOn').addEventListener('change', () => { if ($('topoOn').checked) loadTopo(); else { setLandK(); buildBath(); render(false); } });
+$('topoSc').addEventListener('input', () => { setLandK(); buildBath(); render(false); });
+$('topoUrl').addEventListener('change', () => { if (S.G){ S.G.topo = null; if ($('topoOn').checked) loadTopo(); } });
+
+/* ---------- Depth range for vertical sections ---------- */
+function depthRange(){
+  const t = parseFloat($('dTop').value), b = parseFloat($('dBot').value), top = isFinite(t) && t > 0 ? t : 0, bot = isFinite(b) && b > top ? b : Infinity;
+  return {top, bot, full:top === 0 && bot === Infinity};
+}
+function clipColumn(zs, vs, DR){ // zs ascending (seabed → surface); clamps rows into the depth range, interpolating values at the cut
+  if (DR.full) return true;
+  const n = zs.length, zHi = Math.min(zs[n - 1], -DR.top), zLo = Math.max(zs[0], -DR.bot);
+  if (!(zHi > zLo)) return false;
+  const at = z => { let k = 0; while (k < n - 2 && zs[k + 1] < z) k++; const w = Math.min(1, Math.max(0, (z - zs[k])/(zs[k + 1] - zs[k] || 1))), a = vs[k], b = vs[k + 1]; return isFinite(a) && isFinite(b) ? a*(1 - w) + b*w : (isFinite(a) ? a : b); };
+  const vLo = at(zLo), vHi = at(zHi);
+  for (let r = 0; r < n; r++){ if (zs[r] < zLo){ zs[r] = zLo; vs[r] = vLo; } else if (zs[r] > zHi){ zs[r] = zHi; vs[r] = vHi; } }
+  return true;
+}
+function updDR(){ const D = depthRange(); $('drLab').textContent = D.full ? 'full water column' : `${fmt(D.top)} – ${isFinite(D.bot) ? fmt(D.bot) + ' m' : 'bottom'}`; }
+for (const id of ['dTop','dBot']) $(id).addEventListener('change', () => { updDR(); S.pRelock = true; render(false); });
+$('dFull').addEventListener('click', () => { $('dTop').value = ''; $('dBot').value = ''; updDR(); S.pRelock = true; render(false); });
+
+/* drag & drop */
+view.addEventListener('dragover', e => { e.preventDefault(); view.classList.add('dragging'); });
+view.addEventListener('dragleave', () => view.classList.remove('dragging'));
+view.addEventListener('drop', e => { e.preventDefault(); view.classList.remove('dragging'); openFiles([...e.dataTransfer.files]); });
+
+/* probe */
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), tri = new THREE.Triangle(), bc = new THREE.Vector3();
+let lastProbe = 0, downAt = null;
+function probe(e, force){
+  const now = performance.now(); if (!force && now - lastProbe < 60) return; lastProbe = now;
+  const r = renderer.domElement.getBoundingClientRect(); mouse.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const objs = [M_lay, M_secA, M_secB, M_cust, ...M_walls].filter(m => m && m.visible), hit = ray.intersectObjects(objs, false)[0], tip = $('tip');
+  if (!hit || !hit.face){ tip.style.display = 'none'; return; }
+  const g = hit.object.geometry, P = g.attributes.position, V = g.attributes.val.array, Zm = g.attributes.zm.array, f = hit.face, A = new THREE.Vector3().fromBufferAttribute(P, f.a), B = new THREE.Vector3().fromBufferAttribute(P, f.b), C = new THREE.Vector3().fromBufferAttribute(P, f.c);
+  tri.set(A, B, C); tri.getBarycoord(hit.point, bc);
+  const val = V[f.a]*bc.x + V[f.b]*bc.y + V[f.c]*bc.z, z = Zm[f.a]*bc.x + Zm[f.b]*bc.y + Zm[f.c]*bc.z;
+  const ud = hit.object.userData, un = ud.label ? ud.units : str(S.ds.attr(S.v, 'units'));
+  tip.innerHTML = ''; const l1 = document.createElement('div'), l2 = document.createElement('div');
+  l1.textContent = (ud.label || S.v) + ' = ' + fmt(val) + (un ? ' ' + un : ''); l2.textContent = 'z = ' + z.toFixed(1) + ' m'; l2.style.color = '#a9cfd0';
+  tip.append(l1, l2); tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX - r.left + 14, r.width - 170) + 'px'; tip.style.top = Math.max(8, e.clientY - r.top - 46) + 'px';
+}
+renderer.domElement.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !e.buttons) probe(e); });
+renderer.domElement.addEventListener('pointerleave', () => { $('tip').style.display = 'none'; });
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => { if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 6){ if (S.drawing) addPoint(e); else probe(e, true); } downAt = null; });
+
+/* loop */
+let frameN = 0;
+(function loop(){ requestAnimationFrame(loop); controls.update(); if (S.G) stepWind(); if (S.G && P_pts && (frameN++ % 2 === 0) && +$('psp').value > 0) stepParticles(); else if (P_pts && (!$('partOn').checked || $('layMode').value === 'off')) P_pts.visible = false; renderer.render(scene, camera); })();
+$('partOn').addEventListener('change', () => { if (P_pts) P_pts.visible = $('partOn').checked; render(false); });
+
+{
+  let q = []; try { q = new URLSearchParams(location.search).getAll('file').concat(new URLSearchParams(location.search).getAll('grid')); } catch(e){}
+  const demo = () => useDataset(makeDemo()).catch(e => { console.error(e); $('ferr').textContent = e.message; busy(''); });
+  if (q.length) openURLs(q).then(ok => { if (!ok && !S.G){ const err = $('ferr').textContent; demo().then(() => { $('ferr').textContent = err; }); } });
+  else demo();
+}
+}
+</script>
+</body>
+</html>
